@@ -130,7 +130,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "beholder-client"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=47e680b5f401d46d33b929def89f3e0d04d52e17#47e680b5f401d46d33b929def89f3e0d04d52e17"
+source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
 dependencies = [
  "base64",
  "beholder-proto",
@@ -144,7 +144,7 @@ dependencies = [
 [[package]]
 name = "beholder-proto"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/beholder?rev=47e680b5f401d46d33b929def89f3e0d04d52e17#47e680b5f401d46d33b929def89f3e0d04d52e17"
+source = "git+https://github.com/InfinityMP/beholder?rev=0fa123e4dd9ea26fb27485c6c74cd1238e6fd115#0fa123e4dd9ea26fb27485c6c74cd1238e6fd115"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -778,6 +778,7 @@ dependencies = [
 [[package]]
 name = "infinity"
 version = "0.1.0"
+source = "git+https://github.com/InfinityMP/infinity-sdk?rev=010776530639cff92054ad651bb4f305c12b19a4#010776530639cff92054ad651bb4f305c12b19a4"
 dependencies = [
  "argon2",
  "base64",

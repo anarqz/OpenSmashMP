@@ -23,7 +23,7 @@ hyper-util = { version = "0.1", features = ["tokio", "service"] }
 serde_json = "1"
 socket2 = "0.5"
 # The Infinity SDK: who a player is, whether they still may play, and the server's place in the list
-infinity = { path = "../../../InfinityMP/infinity-sdk/crates/infinity" }
+infinity = { git = "https://github.com/InfinityMP/infinity-sdk", rev = "010776530639cff92054ad651bb4f305c12b19a4" }
 getrandom = "0.2"
 
 [dev-dependencies]
