@@ -55,8 +55,13 @@ Listing at a Beholder (off without --beholder; with --signin-bind, --endpoint an
   --capacity N               players at most, as listed (default 1000)
   --beholder-key FILE        this server's own key, made the first time (default beholder.key beside --db). The network's
                              public keys are kept beside it, so that players get in while the network is down
+  --app-secret-file FILE     the app's secret, from its page on Infinity's site (secret_opensmashmp_..., alone in the
+                             file): the server is listed as an official one with it, and its own key stays as it is
 
 RUST_LOG sets what is logged (default info).";
+
+/// The game's id on the Infinity network.
+const GAME: &str = "opensmashmp";
 
 struct Settings {
     bind: IpAddr,
@@ -74,6 +79,8 @@ struct Settings {
     region: String,
     capacity: u32,
     beholder_key: Option<PathBuf>,
+    /// The app's secret ("": none, the server's own key is used).
+    app_secret: String,
 }
 
 /// A URL a setting takes: https, or http on this machine (tests).
@@ -101,6 +108,16 @@ fn secret(file: &str) -> Result<Vec<u8>, String> {
     Ok(secret)
 }
 
+/// The app's secret in a file. What is wrong with it is said without it.
+fn app_secret(file: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("cannot read the app's secret {file}: {e}"))?;
+    match infinity::app::server_key(&text) {
+        Ok((game, _)) if game == GAME => Ok(text.trim().into()),
+        Ok((game, _)) => Err(format!("{file}: the secret of another app ({game})")),
+        Err(e) => Err(format!("{file}: {e}")),
+    }
+}
+
 fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> {
     let mut key = None;
     let mut s = Settings {
@@ -119,6 +136,7 @@ fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> 
         region: String::new(),
         capacity: 1000,
         beholder_key: None,
+        app_secret: String::new(),
     };
     if let Ok(mode) = std::env::var("NEX_FLOOD") {
         s.lobby.flood = mode.parse().unwrap_or_default();
@@ -146,6 +164,7 @@ fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> 
             "--region" => s.region = value,
             "--capacity" => s.capacity = read(&name, &value)?,
             "--beholder-key" => s.beholder_key = Some(value.into()),
+            "--app-secret-file" => s.app_secret = app_secret(&value)?,
             _ => return Err(format!("{name}: no such option (--help lists them)")),
         }
     }
@@ -238,7 +257,8 @@ async fn run() -> Result<(), String> {
 fn infinity_server(s: &Settings, address: String) -> Result<Arc<infinity::server::Server>, String> {
     let beside_db = || s.db.parent().unwrap_or(Path::new("")).join("beholder.key");
     let config = infinity::server::Config {
-        game: "opensmashmp".into(),
+        secret_key: s.app_secret.clone(),
+        game: GAME.into(),
         version: env!("CARGO_PKG_VERSION").into(),
         address,
         key_file: s.beholder_key.clone().unwrap_or_else(beside_db),
@@ -293,6 +313,22 @@ mod tests {
         for bad in [&["--port"][..], &["--port", "x"], &["--open", "1"]] {
             assert!(with(bad).is_err());
         }
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn the_apps_secret_is_read_and_never_said() {
+        let file = std::env::temp_dir().join(format!("opensmashmp-app-secret-{}", std::process::id()));
+        let name = file.to_str().unwrap();
+        let seed = "A".repeat(43);
+        assert!(app_secret("no such file").is_err());
+        for bad in [String::new(), seed.clone(), format!("secret_mkwmp_{seed}"), format!("secret_opensmashmp_{}", &seed[1..])] {
+            std::fs::write(&file, &bad).unwrap();
+            let why = app_secret(name).unwrap_err();
+            assert!(!why.contains("AAAA"), "{why}");
+        }
+        std::fs::write(&file, format!("secret_opensmashmp_{seed}\r\n")).unwrap();
+        assert_eq!(app_secret(name).unwrap(), format!("secret_opensmashmp_{seed}"));
         std::fs::remove_file(file).unwrap();
     }
 }

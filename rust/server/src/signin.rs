@@ -39,6 +39,10 @@ const PER_ADDRESS: (f64, f64) = (1.0, 20.0);
 const PER_ACCOUNT: (f64, f64) = (0.1, 6.0);
 const MAX_KEPT: usize = 4096;
 
+/// How long a sign-in waits for the network's keys, when it names one that is not here yet (the server just started, or the
+/// network has a new key). The launcher gives up after 10 seconds, and starts the game offline.
+const KEYS_WAIT: Duration = Duration::from_secs(6);
+
 /// The players who signed in here.
 pub struct Players {
     server: Arc<Server>,
@@ -58,6 +62,17 @@ impl Players {
 
     fn seated(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
         self.seated.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Whose pass this is.
+    async fn check(&self, pass: &str) -> Result<infinity::token::Player, i32> {
+        let until = Instant::now() + KEYS_WAIT;
+        loop {
+            match self.server.check(pass) {
+                Err(code::WAIT) if Instant::now() < until => tokio::time::sleep(Duration::from_millis(100)).await,
+                got => return got,
+            }
+        }
     }
 
     /// Those who are not in the lobby, and whose tickets have ended, are not asked about any more.
@@ -166,7 +181,7 @@ fn ticket_for(secret: &[u8], account: &str, name: &str, now: u64, secs: u64) -> 
 }
 
 async fn signed_in(State(shared): State<Arc<Shared>>, Extension(From(ip)): Extension<From>, headers: HeaderMap) -> Response {
-    match ticket(&shared, ip, &headers) {
+    match ticket(&shared, ip, &headers).await {
         Ok(answer) => {
             ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], answer.to_string())
                 .into_response()
@@ -175,7 +190,7 @@ async fn signed_in(State(shared): State<Arc<Shared>>, Extension(From(ip)): Exten
     }
 }
 
-fn ticket(shared: &Shared, ip: IpAddr, headers: &HeaderMap) -> Result<Value, Refused> {
+async fn ticket(shared: &Shared, ip: IpAddr, headers: &HeaderMap) -> Result<Value, Refused> {
     let now = Instant::now();
     if !shared.allowed(format!("ip {ip}"), PER_ADDRESS, now) {
         return Err(Refused(StatusCode::TOO_MANY_REQUESTS, "too many requests"));
@@ -183,7 +198,7 @@ fn ticket(shared: &Shared, ip: IpAddr, headers: &HeaderMap) -> Result<Value, Ref
     shared.counted(Caller::Address(ip), now)?;
     let pass = bearer(headers).ok_or(Refused(StatusCode::UNAUTHORIZED, "no identity token"))?;
     let players = &shared.players;
-    let who = players.server.check(pass).map_err(|e| match e {
+    let who = players.check(pass).await.map_err(|e| match e {
         code::WAIT => Refused(StatusCode::SERVICE_UNAVAILABLE, "sign-in is unavailable: try again later"),
         _ => Refused(StatusCode::UNAUTHORIZED, "the identity token is not valid here, or has expired"),
     })?;
@@ -284,11 +299,9 @@ mod tests {
         };
         let players = Arc::new(Players::new(Arc::new(Server::open(config).unwrap()), 600));
         let h = Here { s: Shared { players, secret: SECRET.to_vec(), rates: Mutex::default(), lobby: None }, issuer, dir };
-        // (the network's keys come in a moment)
+        // (the network's keys are still on their way: a sign-in waits for them)
         let first = h.issuer.sign("x", "x", "First", ME, unix());
-        while h.s.players.server.check(&first) == Err(code::WAIT) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        assert_eq!(h.s.players.check(&first).await.unwrap().name, "First");
         h
     }
 
@@ -301,7 +314,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_pass_becomes_a_ticket() {
         let h = here("ticket").await;
-        let answer = ticket(&h.s, IP, &asking(&h.issuer.sign("ann", UID, "Ann", ME, unix()))).ok().unwrap();
+        let answer = ticket(&h.s, IP, &asking(&h.issuer.sign("ann", UID, "Ann", ME, unix()))).await.ok().unwrap();
         let t = answer["ticket"].as_str().unwrap();
         assert!(t.len() <= ticket::MAX);
         let player = ticket::check(SECRET, Some(t.as_bytes()), unix()).unwrap();
@@ -326,16 +339,33 @@ mod tests {
             (issuer.sign("ann", "not|an|id", "Ann", ME, now), StatusCode::FORBIDDEN),
             (issuer.sign("ann", UID, "Ann|x", ME, now), StatusCode::FORBIDDEN),
         ] {
-            assert_eq!(ticket(&h.s, IP, &asking(&token)).err().unwrap().0, why, "{token}");
+            assert_eq!(ticket(&h.s, IP, &asking(&token)).await.err().unwrap().0, why, "{token}");
         }
-        assert_eq!(ticket(&h.s, IP, &HeaderMap::new()).err().unwrap().0, StatusCode::UNAUTHORIZED);
+        assert_eq!(ticket(&h.s, IP, &HeaderMap::new()).await.err().unwrap().0, StatusCode::UNAUTHORIZED);
+    }
+
+    /// Infinity signs as either, by the address it was asked at: released launchers use both.
+    #[test]
+    fn both_of_infinitys_addresses_sign() {
+        for identity in [infinity::IDENTITY, "https://id.anarqz.dev"] {
+            let mut ring = infinity::token::Keyring::new(identity);
+            for iss in [infinity::IDENTITY, "https://id.anarqz.dev"] {
+                let issuer = Issuer::new(iss, "k1", SigningKey::from_bytes(&[7; 32]), 600);
+                assert!(ring.fill(&json!({"keys": [{"kid": "k1", "publicKey": issuer.public_key_b64()}]})));
+                let pass = issuer.sign("ann", UID, "Ann", ME, 1000);
+                assert_eq!(ring.check(&pass, ME, "opensmashmp", 1100).unwrap().id, UID, "{iss} at {identity}");
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn not_too_often() {
         let h = here("often").await;
         let pass = asking(&h.issuer.sign("ann", UID, "Ann", ME, unix()));
-        let answers = (0..7).filter(|_| ticket(&h.s, IP, &pass).is_ok()).count();
+        let mut answers = 0;
+        for _ in 0..7 {
+            answers += u32::from(ticket(&h.s, IP, &pass).await.is_ok());
+        }
         assert_eq!(answers, 6, "an account: 6 at once");
     }
 
@@ -343,7 +373,7 @@ mod tests {
     async fn a_banned_player_is_barred_until_they_may_play_again() {
         let h = here("gone").await;
         for (uid, name) in [(UID, "Ann"), ("bob", "Bob")] {
-            ticket(&h.s, IP, &asking(&h.issuer.sign(&name.to_lowercase(), uid, name, ME, unix()))).ok().unwrap();
+            ticket(&h.s, IP, &asking(&h.issuer.sign(&name.to_lowercase(), uid, name, ME, unix()))).await.ok().unwrap();
         }
         let lobby = Arc::new(Mutex::new(Lobby::new(opensmashmp_lobby::Options::new(SECRET.to_vec()))));
         let kept = tokio::spawn(h.s.players.clone().keep(lobby));
@@ -356,8 +386,8 @@ mod tests {
         }
         assert_eq!(h.s.players.seated().keys().cloned().collect::<Vec<_>>(), [UID]);
         let old = h.issuer.sign("bob", "bob", "Bob", ME, unix() - 10);
-        assert_eq!(ticket(&h.s, IP, &asking(&old)).err().unwrap().0, StatusCode::UNAUTHORIZED, "a pass from before");
-        assert!(ticket(&h.s, IP, &asking(&h.issuer.sign("bob", "bob", "Bob", ME, unix() + 5))).is_ok(), "a new one");
+        assert_eq!(ticket(&h.s, IP, &asking(&old)).await.err().unwrap().0, StatusCode::UNAUTHORIZED, "a pass from before");
+        assert!(ticket(&h.s, IP, &asking(&h.issuer.sign("bob", "bob", "Bob", ME, unix() + 5))).await.is_ok(), "a new one");
         kept.abort();
         h.s.players.forget(&[UID.into()], unix() + 3600);
         assert_eq!(h.s.players.seated().keys().cloned().collect::<Vec<_>>(), [UID], "Ann is still in the lobby");

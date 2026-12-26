@@ -96,6 +96,9 @@ refused until they sign in again. Nobody is put out when it can't be reached, or
 gone at once. The provider's public keys are kept beside the server's own key (`beholder.key.network`), so players can
 sign in to a server that starts while the provider is down.
 
+`--also-issuer` is still taken and has no effect: Infinity's first address is known without it. A token that names another
+game is refused; one that names none, as Infinity Launcher's, is good.
+
 That listener takes identity tokens, so it only listens on this machine: an HTTPS front sends it the requests, and its
 `CF-Connecting-IP` (or `X-Forwarded-For`) names the caller. The lobby's public port does not answer there. The ticket
 secret is used only by this server, and never leaves it.
@@ -159,6 +162,11 @@ open: Local Wireless rooms played online and every Battle Arena, from the moment
 `searching` (the players looking for a Quickplay match), `playing` and `lobbyPort` (the UDP and TCP port the game plays
 on, at the host of `--endpoint`). The Infinity Discord bot posts in the game's channel when these go from none to some.
 `--name`, `--region` and `--capacity` say the rest.
+
+With `--app-secret-file FILE`, the server uses the app's secret from its page on Infinity's site instead, and is listed as
+an official one. The file holds the secret and nothing else (`secret_opensmashmp_...`): only the server's user should be able
+to read it. The server's own key stays as it is, so leaving the option out goes back to it. A file that is missing or holds
+something else stops the server from starting, and the log never says what is in it.
 
 ## The reference (Python)
 
