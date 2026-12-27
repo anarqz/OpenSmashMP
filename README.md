@@ -165,9 +165,9 @@ With `--beholder https://<beholder> --endpoint https://<this server>`, the serve
 `opensmashmp` every 30 seconds, signed with its own key (`--beholder-key`, made beside the results the first time). With
 sign-in on, `--endpoint` and `--audience` are the same URL. The
 listing's id is logged at start. The announcement carries the players in the lobby and, in `meta`: `rooms` (the rooms
-a stranger can walk into, from the moment they open: Local Wireless rooms played online and Battle Arenas, without the
-arenas that have a password or are for friends only, and without what players of a lobby code of their own open), `arenas`
-(all Battle Arenas),
+a stranger can walk into, from the moment they open and also while they are full: Local Wireless rooms played online,
+without those whose host lets nobody in, and Battle Arenas, without those that have a password or a codeword, are for
+friends only or are closed; and nothing that players of a lobby code of their own open), `arenas` (all Battle Arenas),
 `searching` (the players looking for a Quickplay match), `playing` and `lobbyPort` (the UDP and TCP port the game plays
 on, at the host of `--endpoint`). The Infinity Discord bot posts in the game's channel when these go from none to some.
 `--name`, `--region` and `--capacity` say the rest.

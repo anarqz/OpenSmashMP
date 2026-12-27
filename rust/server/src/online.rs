@@ -221,7 +221,8 @@ impl Online {
             .collect()
     }
 
-    /// How many of the arenas in [`Online::shown`] a stranger can walk into: no password, not for friends only, and with a
+    /// How many of the arenas in [`Online::shown`] a stranger can walk into, full or not: one the game's own search does not
+    /// hide (closed, for friends only, with a password of the server's or a codeword), without a password, and with a
     /// player on the public lobby's code.
     pub fn open_arenas(&self) -> usize {
         let lobby = locked(&self.lobby);
@@ -230,7 +231,10 @@ impl Online {
         let open = rooms.iter().filter(|r| {
             let s = &r.session;
             r.made
+                && s.open_participation
                 && !s.user_password_enabled
+                && !s.system_password_enabled
+                && s.codeword.is_empty()
                 && s.participation_policy != FRIENDS_ONLY
                 && r.players.iter().any(|(pid, _)| public(*pid))
         });
@@ -319,8 +323,8 @@ impl Online {
 
 #[cfg(test)]
 impl Online {
-    /// The player at `ip` opens an arena, as their game asks for it: a password goes with its flag off.
-    pub fn opens(&self, ip: u32, pid: u64, account: &str, password: &str, participation_policy: u32) {
+    /// The player at `ip` opens an arena, with this `change` to what their game asks for.
+    pub fn opens(&self, ip: u32, pid: u64, account: &str, change: impl FnOnce(&mut nex::MatchmakeSession)) {
         drop(self.players.enter(ip, pid, account));
         let (service, (push, _)) = (self.nex.service(), tokio::sync::mpsc::unbounded_channel());
         let peer = SocketAddr::from((Ipv4Addr::from(ip), 1));
@@ -328,14 +332,14 @@ impl Online {
         let mut w = nex::stream::Writer::new();
         w.list(&["prudp:/address=10.0.0.2;port=1;type=0"], |w, s| w.string(s));
         service.call(&client, 11, 1, &w.finish()).unwrap().unwrap();
-        let session = nex::MatchmakeSession {
+        let mut session = nex::MatchmakeSession {
             max_participants: 4,
-            participation_policy,
+            participation_policy: 95,
             game_mode: 7,
             open_participation: true,
-            user_password: password.into(),
             ..Default::default()
         };
+        change(&mut session);
         let mut w = nex::stream::Writer::new();
         w.structure(0, |w| {
             session.write(w);

@@ -27,8 +27,9 @@ pub struct Settings {
 struct Counts {
     players: usize,
     /// Rooms a stranger can walk into, from the moment they open (one player waiting is enough; a full one counts too):
-    /// the Local Wireless rooms played online and the arenas, but not those of a lobby code of their own, nor arenas with a
-    /// password or for friends only. The public alert that a lobby opened reads this.
+    /// the Local Wireless rooms played online and the arenas, but none of a lobby code of its own, no room whose host lets
+    /// nobody in, and no arena with a password, for friends only or that the game's search hides as closed or by a codeword.
+    /// The public alert that a lobby opened reads this.
     rooms: usize,
     /// All the Battle Arenas, those too.
     arenas: usize,
@@ -123,21 +124,22 @@ mod tests {
             (c.rooms, c.arenas)
         };
         assert_eq!(count(), (2, 0), "Local Wireless rooms");
-        // (what the arena asks of who joins, and whom it lets in: 98 is friends only)
-        for (n, (code, password, policy, now)) in [
-            ("smash", "", 95, (3, 1)),
-            ("smash", "1234", 95, (3, 2)),
-            ("smash", "", 98, (3, 3)),
-            ("friends", "", 95, (3, 4)),
-            ("smash", "", 95, (4, 5)),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        type Change = fn(&mut nex::MatchmakeSession);
+        let arenas: [(&str, Change, usize); 8] = [
+            ("smash", |_| {}, 3),
+            ("smash", |s| s.user_password = "1234".into(), 3), // (its flag stays off, as the game sends it)
+            ("smash", |s| s.participation_policy = 98, 3),     // (friends only)
+            ("smash", |s| s.system_password_enabled = true, 3),
+            ("smash", |s| s.codeword = "word".into(), 3),
+            ("smash", |s| s.open_participation = false, 3),
+            ("friends", |_| {}, 3),
+            ("smash", |_| {}, 4),
+        ];
+        for (n, (code, change, rooms)) in arenas.into_iter().enumerate() {
             let name = format!("p{n}");
             let ip = joined(&lobby, &name, 1000 + n as u16, code);
-            online.opens(ip, n as u64 + 1, &name, password, policy);
-            assert_eq!(count(), now, "{code:?} {password:?} {policy}");
+            online.opens(ip, n as u64 + 1, &name, change);
+            assert_eq!(count(), (rooms, n + 1), "arena {n}");
         }
     }
 

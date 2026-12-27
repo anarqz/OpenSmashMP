@@ -267,8 +267,12 @@ impl Room {
     fn count(&self) -> u8 {
         self.info[INFO_COUNT]
     }
+    /// Its host lets nobody in.
+    fn closed(&self) -> bool {
+        self.info[INFO_POLICY] == 1
+    }
     fn open(&self) -> bool {
-        self.info[INFO_POLICY] != 1 && self.count() < self.info[INFO_MOST]
+        !self.closed() && self.count() < self.info[INFO_MOST]
     }
 }
 
@@ -278,7 +282,7 @@ pub struct Status {
     pub online: usize,
     pub rooms: usize,
     pub open_rooms: usize,
-    /// Rooms on the public lobby's code: nobody finds those of another without knowing it.
+    /// Rooms a stranger can walk into, full or not: on the public lobby's code, and not closed by their host.
     pub public_rooms: usize,
     /// Players in a room with another.
     pub playing: usize,
@@ -502,7 +506,7 @@ impl Lobby {
             online: self.clients.len() - self.pending,
             rooms: self.rooms.len(),
             open_rooms: self.rooms.values().filter(|r| r.open()).count(),
-            public_rooms: self.rooms.values().filter(|r| self.part(r.owner).code == PUBLIC).count(),
+            public_rooms: self.rooms.values().filter(|r| !r.closed() && self.part(r.owner).code == PUBLIC).count(),
             playing: self.rooms.keys().map(|s| self.members(s).len()).filter(|n| *n > 1).sum(),
             searching: self.groups.values().map(|g| g.searching.len()).sum(),
         }
