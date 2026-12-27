@@ -90,6 +90,11 @@ ticket for the token's account under its gamertag (`--ticket-minutes`, 10 by def
 this server and signed by the Identity Provider (`--identity`, `https://id.infinitymp.dev` by default). A player is kept
 under their account id, not their gamertag. Requests are limited per account and per address.
 
+`--also-audience https://<another address>`, once for each, names other public addresses of this server, such as the one it
+had before it moved: tokens addressed to those are taken too, for the same accounts, limits and bans. The server announces
+only `--audience`. The Identity Provider has to give tokens for the other addresses, and the HTTPS front has to send their
+`/signin/*` here. Each has a copy of the server's own key beside it (`beholder.key.also1`), made at every start.
+
 The Infinity SDK checks the token, and every 30 seconds asks the Identity Provider about the players who are here. Those
 it says may not play any more (banned, account deleted) are put out of the lobby, and the tickets they still hold are
 refused until they sign in again. Nobody is put out when it can't be reached, or when it says that nearly everybody is

@@ -40,6 +40,8 @@ Signing in with an Infinity account (off without --signin-bind):
   --signin-bind ADDRESS:PORT where POST /signin/v1/ticket turns an identity token into a lobby ticket: on this
                              machine only, behind an HTTPS front (e.g. 127.0.0.1:39422)
   --audience URL             this server as identity tokens address it (required with --signin-bind)
+  --also-audience URL        another public address of this server, whose tokens are taken too; may be given several
+                             times (--audience stays the one it is listed by)
   --identity URL             the Identity Provider (default https://id.infinitymp.dev)
   --also-issuer URL          (has no effect any more: Infinity's former address is known without it)
   --ticket-minutes N         how long a lobby ticket lasts (default 10)
@@ -70,6 +72,7 @@ struct Settings {
     lobby: Options,
     signin: Option<SocketAddr>,
     audience: Option<String>,
+    also_audience: Vec<String>,
     identity: String,
     ticket_minutes: u64,
     portal_token: Option<Vec<u8>>,
@@ -127,6 +130,7 @@ fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> 
         lobby: Options::new(Vec::new()),
         signin: None,
         audience: None,
+        also_audience: Vec::new(),
         identity: "https://id.infinitymp.dev".into(),
         ticket_minutes: 10,
         portal_token: None,
@@ -154,6 +158,7 @@ fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> 
             "--flood" => s.lobby.flood = read(&name, &value)?,
             "--signin-bind" => s.signin = Some(read(&name, &value)?),
             "--audience" => s.audience = Some(url(&name, &value)?),
+            "--also-audience" => s.also_audience.push(url(&name, &value)?),
             "--identity" => s.identity = url(&name, &value)?,
             "--also-issuer" => drop(url(&name, &value)?),
             "--ticket-minutes" => s.ticket_minutes = read(&name, &value)?,
@@ -172,6 +177,10 @@ fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> 
     if s.signin.is_some() && s.audience.is_none() {
         return Err("--signin-bind needs --audience: tokens addressed to this server".into());
     }
+    if s.signin.is_none() && !s.also_audience.is_empty() {
+        return Err("--also-audience needs --signin-bind: tokens are taken on that listener".into());
+    }
+    s.also_audience.retain(|a| Some(a) != s.audience.as_ref());
     if s.portal_token.is_some() && s.signin.is_none() {
         return Err("--portal-token-file needs --signin-bind: the portal reads on that listener".into());
     }
@@ -210,8 +219,8 @@ async fn run() -> Result<(), String> {
     let s = settings(std::env::args().skip(1))?;
     let (secret, flood) = (s.lobby.secret.clone(), s.lobby.flood);
     let infinity = match s.audience.clone().filter(|_| s.signin.is_some()).or(s.endpoint.clone()) {
-        Some(address) if s.signin.is_some() || s.beholder.is_some() => Some(infinity_server(&s, address)?),
-        _ => None,
+        Some(address) if s.signin.is_some() || s.beholder.is_some() => infinity_servers(&s, address)?,
+        _ => Vec::new(),
     };
     let results = Results::open(&s.db).map_err(|e| format!("cannot open {}: {e}", s.db.display()))?;
     let server = net::Server::bind(s.bind, s.port, s.lobby, results)
@@ -220,10 +229,10 @@ async fn run() -> Result<(), String> {
     tracing::info!(at = %server.at(), db = %s.db.display(), "lobby open (UDP), Online mode, results and status (TCP)");
     tracing::info!(mode = ?flood, "flooding: every caller's calls counted, 300 at once and 10 a second");
     let mut beside = tokio::task::JoinSet::new();
-    if let (Some(at), Some(infinity)) = (s.signin, &infinity) {
+    if let Some(at) = s.signin {
         let tcp = signin::listen(at).await.map_err(|e| format!("cannot listen for sign-ins on {at}: {e}"))?;
         let players = Arc::new(signin::Players::new(infinity.clone(), s.ticket_minutes * 60));
-        tracing::info!(%at, audience = s.audience, identity = s.identity, "sign-in open (HTTP, this machine only): POST /signin/v1/ticket");
+        tracing::info!(%at, audience = s.audience, also = ?s.also_audience, identity = s.identity, "sign-in open (HTTP, this machine only): POST /signin/v1/ticket");
         let mut router = signin::router(players.clone(), secret, server.lobby());
         if let Some(token) = s.portal_token.clone() {
             let fights = Arc::new(fights::Fights::default());
@@ -235,7 +244,7 @@ async fn run() -> Result<(), String> {
         beside.spawn(signin::serve(tcp, router));
         beside.spawn(players.keep(server.lobby()));
     }
-    if let (Some(beholder), Some(infinity)) = (&s.beholder, infinity) {
+    if let (Some(beholder), Some(infinity)) = (&s.beholder, infinity.first().cloned()) {
         let listing = beholder::Settings {
             name: s.name.clone(),
             region: s.region.clone(),
@@ -253,21 +262,35 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// This server as the Infinity network knows it, by the address players connect to.
-fn infinity_server(s: &Settings, address: String) -> Result<Arc<infinity::server::Server>, String> {
+/// This server as the Infinity network knows it, by the address players connect to; then one for each other address it has,
+/// which only takes that one's passes and is never listed.
+fn infinity_servers(s: &Settings, address: String) -> Result<Vec<Arc<infinity::server::Server>>, String> {
     let beside_db = || s.db.parent().unwrap_or(Path::new("")).join("beholder.key");
-    let config = infinity::server::Config {
-        secret_key: s.app_secret.clone(),
-        game: GAME.into(),
-        version: env!("CARGO_PKG_VERSION").into(),
-        address,
-        key_file: s.beholder_key.clone().unwrap_or_else(beside_db),
-        identity: s.identity.clone(),
-        beholder: s.beholder.clone().unwrap_or_default(),
-        log: infinity::Log::new(|line| tracing::info!("infinity: {line}")),
-        ..Default::default()
+    let key_file = s.beholder_key.clone().unwrap_or_else(beside_db);
+    let open = |address: String, key_file: PathBuf| {
+        let of = address.clone();
+        let config = infinity::server::Config {
+            secret_key: s.app_secret.clone(),
+            game: GAME.into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            address,
+            key_file,
+            identity: s.identity.clone(),
+            beholder: s.beholder.clone().unwrap_or_default(),
+            log: infinity::Log::new(move |line| tracing::info!(address = of, "infinity: {line}")),
+            ..Default::default()
+        };
+        infinity::server::Server::open(config).map(Arc::new)
     };
-    infinity::server::Server::open(config).map(Arc::new)
+    let mut all = vec![open(address, key_file.clone())?];
+    for (n, also) in s.also_audience.iter().enumerate() {
+        // (the same key, in a file of its own: each keeps its file locked, and the network's public keys beside it)
+        let mut copy = key_file.clone().into_os_string();
+        copy.push(format!(".also{}", n + 1));
+        std::fs::copy(&key_file, &copy).map_err(|e| format!("cannot copy {} for {also}: {e}", key_file.display()))?;
+        all.push(open(also.clone(), copy.into())?);
+    }
+    Ok(all)
 }
 
 /// Ctrl+C, or a service manager's SIGTERM.
@@ -314,6 +337,34 @@ mod tests {
             assert!(with(bad).is_err());
         }
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn other_addresses_share_the_servers_key() {
+        let dir = std::env::temp_dir().join(format!("opensmashmp-also-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, db) = (dir.join("secret"), dir.join("results.db"));
+        std::fs::write(&file, b"sixteen bytes...").unwrap();
+        let (me, also) = ("https://a.example.net", "https://b.example.net");
+        let given = |more: &[&str]| {
+            let always = ["--ticket-secret-file", file.to_str().unwrap(), "--db", db.to_str().unwrap()];
+            with(&[&always[..], more].concat())
+        };
+        let signin = ["--signin-bind", "127.0.0.1:0", "--identity", "http://127.0.0.1:9", "--audience", me];
+        assert!(given(&["--also-audience", also]).err().unwrap().contains("--signin-bind"));
+        assert!(given(&[&signin[..], &["--also-audience", "b.example.net"]].concat()).is_err());
+        assert!(given(&signin).ok().unwrap().also_audience.is_empty());
+        let s = given(&[&signin[..], &["--also-audience", "https://b.example.net/", "--also-audience", me]].concat())
+            .ok()
+            .unwrap();
+        assert_eq!((s.audience.as_deref(), &s.also_audience[..]), (Some(me), &[also.to_string()][..]));
+        let key = |end: &str| std::fs::read(dir.join(format!("beholder.key{end}"))).unwrap();
+        let mut before = None;
+        for _ in 0..2 {
+            assert_eq!(infinity_servers(&s, me.into()).unwrap().len(), 2);
+            assert!(!key("").is_empty() && key("") == key(".also1") && *before.get_or_insert(key("")) == key(""));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
