@@ -48,7 +48,7 @@ const REFUSED_FOR: u64 = 24 * 3600;
 
 /// The players who signed in here.
 pub struct Players {
-    /// This server by each of its addresses. A pass is good at one of them, and its player is asked about there.
+    /// This server by each of its addresses. A pass is good at one of them.
     servers: Vec<Arc<Server>>,
     ticket_secs: u64,
     /// Each one's account, and until when their last ticket holds (unix seconds).
@@ -93,16 +93,21 @@ impl Players {
         }
     }
 
-    /// The player of this good pass has a ticket until `until`. They are asked about with their newest pass alone, at the
-    /// address it is for.
+    /// The player of this good pass has a ticket until `until`. The server of the address it is for asks about them; so do
+    /// those of the others they came by: each asks in its own time, and none is to be dodged by coming to another.
     fn entered(&self, pass: &str, account: &str, until: u64) {
         let mut seated = self.seated();
         for server in &self.servers {
-            if server.entered(pass) != code::OK {
-                server.left(account);
-            }
+            server.entered(pass); // (the others do not take it)
         }
         seated.insert(account.into(), until);
+    }
+
+    /// Nobody asks about `account` any more.
+    fn left(&self, account: &str) {
+        for server in &self.servers {
+            server.left(account);
+        }
     }
 
     /// Those who are not in the lobby, and whose tickets have ended, are not asked about any more.
@@ -110,9 +115,7 @@ impl Players {
         self.seated().retain(|account, until| {
             let stays = *until > now || in_lobby.contains(account);
             if !stays {
-                for server in &self.servers {
-                    server.left(account);
-                }
+                self.left(account);
             }
             stays
         });
@@ -130,7 +133,10 @@ impl Players {
                 all.insert(gone.id.clone(), now);
                 drop(all);
                 let was_in = locked(&lobby).bar(&gone.id, now + self.ticket_secs + 60);
-                self.seated().remove(&gone.id);
+                let mut seated = self.seated();
+                seated.remove(&gone.id);
+                self.left(&gone.id);
+                drop(seated);
                 info!(account = gone.id, name = gone.name, was_in, "may not play any more: barred");
             }
             let in_lobby = locked(&lobby).accounts();
@@ -288,6 +294,7 @@ mod tests {
     use ed25519_dalek::SigningKey;
     use identity_token::Issuer;
     use infinity::server::Config;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
     const SECRET: &[u8] = b"a test secret, of these tests only";
     const ME: &str = "https://opensmashmp.example.net";
@@ -301,6 +308,10 @@ mod tests {
         s: Shared,
         issuer: Issuer,
         dir: std::path::PathBuf,
+        /// Whether Bob is banned.
+        banned: Arc<AtomicBool>,
+        /// The addresses the network was asked about, once for each time.
+        asked: Arc<Mutex<Vec<String>>>,
     }
 
     impl Drop for Here {
@@ -318,12 +329,16 @@ mod tests {
         let network = format!("http://{}", tcp.local_addr().unwrap());
         let issuer = Issuer::new(&network, "k1", SigningKey::from_bytes(&[7; 32]), 600);
         let keys = json!({"issuer": network, "keys": [{"kid": "k1", "publicKey": issuer.public_key_b64()}]});
-        // Bob is banned.
+        let (banned, asked) = (Arc::new(AtomicBool::new(true)), Arc::<Mutex<Vec<String>>>::default());
+        let (ban, heard) = (banned.clone(), asked.clone());
+        // (it cannot read the others' passes: that puts nobody out)
         let check = |Json(b): Json<Value>| async move {
+            locked(&heard).push(b["aud"].as_str().unwrap().into());
             let bobs = |t: &Value| infinity::token::account_of(t.as_str().unwrap()).as_deref() == Some("bob");
-            let at = b["tokens"].as_array().unwrap().iter().position(bobs);
+            let all = b["tokens"].as_array().unwrap();
+            let at = all.iter().position(bobs).filter(|_| ban.load(Relaxed));
             let gone: Vec<Value> = at.into_iter().map(|n| json!({"index": n, "name": "Bob", "reason": "BANNED"})).collect();
-            Json(json!({"gone": gone, "unread": []}))
+            Json(json!({"gone": gone, "unread": (0..all.len()).filter(|n| Some(*n) != at).collect::<Vec<_>>()}))
         };
         let app = Router::new()
             .route("/identity/v1/keys", get(|| async { Json(keys) }))
@@ -343,7 +358,8 @@ mod tests {
             Arc::new(Server::open(config).unwrap())
         };
         let players = Arc::new(Players::new(addresses.iter().enumerate().map(server).collect(), 600));
-        let h = Here { s: Shared { players, secret: SECRET.to_vec(), rates: Mutex::default(), lobby: None }, issuer, dir };
+        let s = Shared { players, secret: SECRET.to_vec(), rates: Mutex::default(), lobby: None };
+        let h = Here { s, issuer, dir, banned, asked };
         // (the network's keys are still on their way: a sign-in waits for them)
         for address in addresses {
             let first = h.issuer.sign("x", "x", "First", address, unix());
@@ -423,13 +439,29 @@ mod tests {
         Ok(ticket::check(SECRET, answer["ticket"].as_str().map(str::as_bytes), unix()).unwrap().account)
     }
 
+    /// Waits until the network was asked about who plays at `address`.
+    async fn asked_about(h: &Here, address: &str) {
+        for _ in 0..100 {
+            if locked(&h.asked).iter().any(|a| a == address) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("not asked about {address}");
+    }
+
+    fn kept(h: &Here) -> tokio::task::JoinHandle<()> {
+        let lobby = Lobby::new(opensmashmp_lobby::Options::new(SECRET.to_vec()));
+        tokio::spawn(h.s.players.clone().keep(Arc::new(Mutex::new(lobby))))
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn either_address_is_this_server() {
         let h = here_at("either", &[ME, ALSO]).await;
         let seats = |account| [0, 1].map(|n: usize| h.s.players.servers[n].ticket(account).is_some());
-        for (address, seated) in [(ME, [true, false]), (ALSO, [false, true]), (ME, [true, false])] {
+        for (address, seated) in [(ME, [true, false]), (ALSO, [true, true]), (ME, [true, true])] {
             assert_eq!(ticket_at(&h, UID, address, unix()).await.unwrap(), UID, "{address}");
-            assert_eq!(seats(UID), seated, "asked about once, with the newest pass");
+            assert_eq!(seats(UID), seated, "asked about wherever they came by");
         }
         assert_eq!(h.s.players.seated().len(), 1);
         for (address, at) in [("https://another.example.net", unix()), (ALSO, unix() - 3600)] {
@@ -451,8 +483,7 @@ mod tests {
         for (name, address, other) in [("ban", ME, ALSO), ("ban-also", ALSO, ME)] {
             let h = here_at(name, &[ME, ALSO]).await;
             assert!(ticket_at(&h, "bob", address, unix()).await.is_ok());
-            let lobby = Arc::new(Mutex::new(Lobby::new(opensmashmp_lobby::Options::new(SECRET.to_vec()))));
-            let kept = tokio::spawn(h.s.players.clone().keep(lobby));
+            let kept = kept(&h);
             for _ in 0..350 {
                 if h.s.players.seated().is_empty() {
                     break;
@@ -468,14 +499,54 @@ mod tests {
         }
     }
 
+    /// Each address asks every 30 seconds, not at the same moment: Bob is always at the one that has just asked.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ban_is_not_dodged_between_the_addresses() {
+        let h = here_at("dodge", &[ME, ALSO]).await;
+        h.banned.store(false, Relaxed);
+        let (kept, before) = (kept(&h), unix() - 5);
+        assert!(ticket_at(&h, "ann", ME, before).await.is_ok());
+        asked_about(&h, ME).await;
+        let start = Instant::now();
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(ticket_at(&h, "cy", ALSO, before).await.is_ok());
+        asked_about(&h, ALSO).await;
+        for address in [ME, ALSO] {
+            assert!(ticket_at(&h, "bob", address, before).await.is_ok());
+        }
+        h.banned.store(true, Relaxed);
+        tokio::time::sleep(Duration::from_secs(32).saturating_sub(start.elapsed())).await;
+        for address in [ME, ALSO] {
+            assert_eq!(ticket_at(&h, "bob", address, before).await, Err(StatusCode::UNAUTHORIZED), "{address}");
+        }
+        assert!(h.s.players.servers.iter().all(|s| s.ticket("bob").is_none()) && !h.s.players.seated().contains_key("bob"));
+        assert_eq!(h.s.players.seated().len(), 2, "the others stay");
+        kept.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pass_that_ran_out_at_one_address_bars_nobody() {
+        let h = here_at("ran-out", &[ME, ALSO]).await;
+        let kept = kept(&h);
+        // (it ran out 30 seconds ago: the clocks may be that far apart)
+        assert!(ticket_at(&h, UID, ALSO, unix() - 630).await.is_ok());
+        assert!(ticket_at(&h, UID, ME, unix()).await.is_ok());
+        for address in [ME, ALSO] {
+            asked_about(&h, address).await;
+        }
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(h.s.players.seated().contains_key(UID) && locked(&h.s.players.gone).is_empty());
+        assert!(ticket_at(&h, UID, ME, unix()).await.is_ok());
+        kept.abort();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_banned_player_is_barred_until_they_may_play_again() {
         let h = here("gone").await;
         for (uid, name) in [(UID, "Ann"), ("bob", "Bob")] {
             ticket(&h.s, IP, &asking(&h.issuer.sign(&name.to_lowercase(), uid, name, ME, unix()))).await.ok().unwrap();
         }
-        let lobby = Arc::new(Mutex::new(Lobby::new(opensmashmp_lobby::Options::new(SECRET.to_vec()))));
-        let kept = tokio::spawn(h.s.players.clone().keep(lobby));
+        let kept = kept(&h);
         // (they are asked about at once, and then every 30 seconds)
         for _ in 0..350 {
             if !h.s.players.seated().contains_key("bob") {

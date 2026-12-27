@@ -95,6 +95,17 @@ fn url(name: &str, value: &str) -> Result<String, String> {
     Ok(value.trim_end_matches('/').to_string())
 }
 
+/// The [`url`] of a server: its host, and its port if it says one.
+fn server_url(name: &str, value: &str) -> Result<String, String> {
+    let url = url(name, value)?;
+    let host = url.split_once("://").map_or("", |(_, host)| host);
+    let ok = host.bytes().all(|b| b.is_ascii_alphanumeric() || b"-.:[]".contains(&b));
+    if !ok || host.is_empty() || host.starts_with(':') || url.len() > 200 {
+        return Err(format!("{name}: https://host[:port], not {value}"));
+    }
+    Ok(url)
+}
+
 fn read<T: std::str::FromStr>(name: &str, value: &str) -> Result<T, String> {
     value.parse().map_err(|_| format!("{name}: not a value it takes: {value}"))
 }
@@ -158,7 +169,12 @@ fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> 
             "--flood" => s.lobby.flood = read(&name, &value)?,
             "--signin-bind" => s.signin = Some(read(&name, &value)?),
             "--audience" => s.audience = Some(url(&name, &value)?),
-            "--also-audience" => s.also_audience.push(url(&name, &value)?),
+            "--also-audience" => {
+                let also = server_url(&name, &value)?;
+                if !s.also_audience.contains(&also) {
+                    s.also_audience.push(also);
+                }
+            }
             "--identity" => s.identity = url(&name, &value)?,
             "--also-issuer" => drop(url(&name, &value)?),
             "--ticket-minutes" => s.ticket_minutes = read(&name, &value)?,
@@ -232,7 +248,7 @@ async fn run() -> Result<(), String> {
     if let Some(at) = s.signin {
         let tcp = signin::listen(at).await.map_err(|e| format!("cannot listen for sign-ins on {at}: {e}"))?;
         let players = Arc::new(signin::Players::new(infinity.clone(), s.ticket_minutes * 60));
-        tracing::info!(%at, audience = s.audience, also = ?s.also_audience, identity = s.identity, "sign-in open (HTTP, this machine only): POST /signin/v1/ticket");
+        tracing::info!(%at, audience = s.audience, identity = s.identity, "sign-in open (HTTP, this machine only): POST /signin/v1/ticket");
         let mut router = signin::router(players.clone(), secret, server.lobby());
         if let Some(token) = s.portal_token.clone() {
             let fights = Arc::new(fights::Fights::default());
@@ -263,7 +279,8 @@ async fn run() -> Result<(), String> {
 }
 
 /// This server as the Infinity network knows it, by the address players connect to; then one for each other address it has,
-/// which only takes that one's passes and is never listed.
+/// which only takes that one's passes and is never listed. Those must not keep the server from starting: one that cannot be
+/// opened is left out, and the log says so.
 fn infinity_servers(s: &Settings, address: String) -> Result<Vec<Arc<infinity::server::Server>>, String> {
     let beside_db = || s.db.parent().unwrap_or(Path::new("")).join("beholder.key");
     let key_file = s.beholder_key.clone().unwrap_or_else(beside_db);
@@ -282,13 +299,29 @@ fn infinity_servers(s: &Settings, address: String) -> Result<Vec<Arc<infinity::s
         };
         infinity::server::Server::open(config).map(Arc::new)
     };
+    let beside = |end: &str| {
+        let mut file = key_file.clone().into_os_string();
+        file.push(end);
+        PathBuf::from(file)
+    };
+    // (the network's public keys from the last run, before the server fetches them anew: players of every address get in
+    // while the network is down)
+    let network = std::fs::read(beside(".network"));
     let mut all = vec![open(address, key_file.clone())?];
     for (n, also) in s.also_audience.iter().enumerate() {
-        // (the same key, in a file of its own: each keeps its file locked, and the network's public keys beside it)
-        let mut copy = key_file.clone().into_os_string();
-        copy.push(format!(".also{}", n + 1));
-        std::fs::copy(&key_file, &copy).map_err(|e| format!("cannot copy {} for {also}: {e}", key_file.display()))?;
-        all.push(open(also.clone(), copy.into())?);
+        // (a key of its own, new each time: a server keeps its key's file locked, and passes name the address, not the key)
+        let own = format!(".also{}", n + 1);
+        let _ = std::fs::remove_file(beside(&own));
+        if let Ok(network) = &network {
+            let _ = std::fs::write(beside(&format!("{own}.network")), network);
+        }
+        match open(also.clone(), beside(&own)) {
+            Ok(server) => {
+                tracing::info!(address = also, "sign-ins for this address are taken too");
+                all.push(server);
+            }
+            Err(why) => tracing::error!(address = also, "sign-ins for this address are NOT taken: {why}"),
+        }
     }
     Ok(all)
 }
@@ -340,30 +373,49 @@ mod tests {
     }
 
     #[test]
-    fn other_addresses_share_the_servers_key() {
+    fn other_addresses_never_keep_the_server_from_starting() {
         let dir = std::env::temp_dir().join(format!("opensmashmp-also-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (file, db) = (dir.join("secret"), dir.join("results.db"));
-        std::fs::write(&file, b"sixteen bytes...").unwrap();
+        let (secret, db) = (dir.join("secret"), dir.join("results.db"));
+        std::fs::write(&secret, b"sixteen bytes...").unwrap();
         let (me, also) = ("https://a.example.net", "https://b.example.net");
         let given = |more: &[&str]| {
-            let always = ["--ticket-secret-file", file.to_str().unwrap(), "--db", db.to_str().unwrap()];
+            let always = ["--ticket-secret-file", secret.to_str().unwrap(), "--db", db.to_str().unwrap()];
             with(&[&always[..], more].concat())
         };
         let signin = ["--signin-bind", "127.0.0.1:0", "--identity", "http://127.0.0.1:9", "--audience", me];
         assert!(given(&["--also-audience", also]).err().unwrap().contains("--signin-bind"));
-        assert!(given(&[&signin[..], &["--also-audience", "b.example.net"]].concat()).is_err());
-        assert!(given(&signin).ok().unwrap().also_audience.is_empty());
-        let s = given(&[&signin[..], &["--also-audience", "https://b.example.net/", "--also-audience", me]].concat())
-            .ok()
-            .unwrap();
-        assert_eq!((s.audience.as_deref(), &s.also_audience[..]), (Some(me), &[also.to_string()][..]));
-        let key = |end: &str| std::fs::read(dir.join(format!("beholder.key{end}"))).unwrap();
-        let mut before = None;
-        for _ in 0..2 {
-            assert_eq!(infinity_servers(&s, me.into()).unwrap().len(), 2);
-            assert!(!key("").is_empty() && key("") == key(".also1") && *before.get_or_insert(key("")) == key(""));
+        for bad in ["b.example.net", "https://", "https://:80", "https://b.example.net/smash", "https://b_example.net"] {
+            assert!(given(&[&signin[..], &["--also-audience", bad]].concat()).err().unwrap().contains(bad));
         }
+        assert!(given(&signin).ok().unwrap().also_audience.is_empty());
+        let more = ["--also-audience", "https://b.example.net/", "--also-audience", me, "--also-audience", also];
+        let s = given(&[&signin[..], &more].concat()).ok().unwrap();
+        assert_eq!((s.audience.as_deref(), &s.also_audience[..]), (Some(me), &[also.to_string()][..]));
+
+        let file = |end: &str| dir.join(format!("beholder.key{end}"));
+        std::fs::write(file(""), "not a key").unwrap();
+        std::fs::write(file(".also1"), "left over").unwrap();
+        assert!(infinity_servers(&s, me.into()).is_err());
+        assert_eq!(std::fs::read(file(".also1")).unwrap(), b"left over", "the server itself comes first");
+        std::fs::remove_file(file("")).unwrap();
+
+        // The network is down, and was there when the server last ran.
+        let issuer = identity_token::Issuer::new(&s.identity, "k1", ed25519_dalek::SigningKey::from_bytes(&[7; 32]), 600);
+        let key = serde_json::json!({"kid": "k1", "publicKey": issuer.public_key_b64()});
+        let keys = serde_json::json!({"identity": s.identity, "keys": [key]});
+        std::fs::write(file(".network"), keys.to_string()).unwrap();
+        let all = infinity_servers(&s, me.into()).unwrap();
+        assert_eq!(all.len(), 2);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        for (server, address) in all.iter().zip([me, also]) {
+            assert_eq!(server.check(&issuer.sign("ann", "id-ann", "Ann", address, now)).unwrap().id, "id-ann", "{address}");
+        }
+        drop(all);
+
+        std::fs::remove_file(file(".also1")).unwrap();
+        std::fs::create_dir(file(".also1")).unwrap();
+        assert_eq!(infinity_servers(&s, me.into()).unwrap().len(), 1, "without the one that cannot be opened");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
