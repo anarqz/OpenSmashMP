@@ -3,7 +3,7 @@
 //! server's own key and sends it every 30 seconds, and when it changed.
 //!
 //! It says how many players are in the lobby, and beside that: `rooms` and `playing` (the lobby's and Online mode's
-//! together), `arenas`, `searching`, and `lobbyPort`, the UDP and TCP port the game plays on, at the server's host.
+//! together; `rooms` only those a stranger can walk into), `arenas` (all of them), `searching`, and `lobbyPort`, the UDP and TCP port the game plays on, at the server's host.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,10 +26,11 @@ pub struct Settings {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Counts {
     players: usize,
-    /// Rooms open: the Local Wireless rooms played online, and every arena, from the moment it opens (one player
-    /// waiting in it is enough). The Discord bot's room alert reads this.
+    /// Rooms a stranger can walk into, from the moment they open (one player waiting is enough; a full one counts too):
+    /// the Local Wireless rooms played online and the arenas, but not those of a lobby code of their own, nor arenas with a
+    /// password or for friends only. The public alert that a lobby opened reads this.
     rooms: usize,
-    /// Of those, the Battle Arenas.
+    /// All the Battle Arenas, those too.
     arenas: usize,
     /// Players looking for a Quickplay match now.
     searching: usize,
@@ -44,7 +45,13 @@ impl Counts {
         // (a Quickplay search of the Online mode waits alone in a room the search opened)
         let alone = shown.iter().filter(|r| r.kind == "quickplay" && r.state == "waiting" && r.players.len() == 1).count();
         let (_, online_playing) = online.playing();
-        Counts { players: s.online, rooms: s.rooms + arenas, arenas, searching: s.searching + alone, playing: s.playing + online_playing }
+        Counts {
+            players: s.online,
+            rooms: s.public_rooms + online.open_arenas(),
+            arenas,
+            searching: s.searching + alone,
+            playing: s.playing + online_playing,
+        }
     }
 }
 
@@ -85,6 +92,54 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::online::locked;
+    use opensmashmp_lobby::{ticket, wire, Lobby, Options};
+    use opensmashmp_rules::Results;
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    const SECRET: &[u8] = b"a test secret, of these tests only";
+
+    /// A player joins `lobby` with a lobby code: their virtual address.
+    fn joined(lobby: &Mutex<Lobby>, name: &str, port: u16, code: &str) -> u32 {
+        let (mut lobby, at, now) = (locked(lobby), ([192, 0, 2, 1], port).into(), Instant::now());
+        let t = ticket::sign(SECRET, &format!("{name}|{name}|9999999999"));
+        let join = wire::Out::new(wire::V2, wire::JOIN).u64(7).field(code.as_bytes(), 32).field(b"", 32);
+        let join = join.field(opensmashmp_lobby::GAME_BUILD.as_bytes(), 40).bytes(b"WS").u32(1).u8(0);
+        let join = join.bytes(b"TK").u16(t.len() as u16).bytes(t.as_bytes()).bytes(b"CV").u16(2).done();
+        lobby.received(&join, at, now);
+        let welcome = lobby.take_out().pop().unwrap().1;
+        let cookie = wire::u64_at(&welcome, 16);
+        lobby.received(&wire::Out::new(wire::V2, wire::PING).u64(7).u64(1).u64(cookie).u16(9).done(), at, now);
+        wire::u32_at(&welcome, 12)
+    }
+
+    #[tokio::test]
+    async fn rooms_are_those_a_stranger_can_walk_into() {
+        let lobby = Arc::new(Mutex::new(Lobby::new(Options::new(SECRET.to_vec()))));
+        let online = Online::new(lobby.clone(), Arc::new(Mutex::new(Results::in_memory().unwrap()))).await.unwrap();
+        let count = || {
+            let c = Counts::of(Status { rooms: 5, public_rooms: 2, ..Status::default() }, &online);
+            (c.rooms, c.arenas)
+        };
+        assert_eq!(count(), (2, 0), "Local Wireless rooms");
+        // (what the arena asks of who joins, and whom it lets in: 98 is friends only)
+        for (n, (code, password, policy, now)) in [
+            ("smash", "", 95, (3, 1)),
+            ("smash", "1234", 95, (3, 2)),
+            ("smash", "", 98, (3, 3)),
+            ("friends", "", 95, (3, 4)),
+            ("smash", "", 95, (4, 5)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let name = format!("p{n}");
+            let ip = joined(&lobby, &name, 1000 + n as u16, code);
+            online.opens(ip, n as u64 + 1, &name, password, policy);
+            assert_eq!(count(), now, "{code:?} {password:?} {policy}");
+        }
+    }
 
     #[test]
     fn the_details_fit_what_players_can_read() {

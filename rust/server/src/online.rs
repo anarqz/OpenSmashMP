@@ -32,6 +32,8 @@ const HEAD: usize = PREFACE.len() + 8;
 const ACCESS_KEY: &str = "9587602b";
 const SIGN_IN: u16 = 60000;
 const SECURE: u16 = 60001;
+/// The participation policy of an arena that only its owner's friends can join.
+const FRIENDS_ONLY: u32 = 98;
 /// What arena IDs are made of: nothing that looks like another (no 0, O, 1, I or Z).
 const ARENA_IDS: &str = "23456789ABCDEFGHJKLMNPQRSTUVWXY";
 /// Streams in all, and of one player (sign-in, play, and one of each still closing).
@@ -219,6 +221,22 @@ impl Online {
             .collect()
     }
 
+    /// How many of the arenas in [`Online::shown`] a stranger can walk into: no password, not for friends only, and with a
+    /// player on the public lobby's code.
+    pub fn open_arenas(&self) -> usize {
+        let lobby = locked(&self.lobby);
+        let public = |pid: u64| self.players.account(pid).is_some_and(|account| lobby.in_public(&account));
+        let rooms = self.nex.service().rooms();
+        let open = rooms.iter().filter(|r| {
+            let s = &r.session;
+            r.made
+                && !s.user_password_enabled
+                && s.participation_policy != FRIENDS_ONLY
+                && r.players.iter().any(|(pid, _)| public(*pid))
+        });
+        open.count()
+    }
+
     /// The Online mode's matches under way: started, with two or more players the lobby knows, two of whom talked
     /// through the relay lately. Each: its room's id and when it started (one match of the room), its kind, and its
     /// players' accounts, in the room's order.
@@ -296,6 +314,38 @@ impl Online {
         let seat = lobby.seat(ip, host).filter(|s| *s == seat)?;
         let ends = self.players.enter(ip, pid, &seat.account)?;
         Some((seat, ends))
+    }
+}
+
+#[cfg(test)]
+impl Online {
+    /// The player at `ip` opens an arena, as their game asks for it: a password goes with its flag off.
+    pub fn opens(&self, ip: u32, pid: u64, account: &str, password: &str, participation_policy: u32) {
+        drop(self.players.enter(ip, pid, account));
+        let (service, (push, _)) = (self.nex.service(), tokio::sync::mpsc::unbounded_channel());
+        let peer = SocketAddr::from((Ipv4Addr::from(ip), 1));
+        let client = nex::service::Client { link: pid, peer, pid: Some(pid), push, admitted: None };
+        let mut w = nex::stream::Writer::new();
+        w.list(&["prudp:/address=10.0.0.2;port=1;type=0"], |w, s| w.string(s));
+        service.call(&client, 11, 1, &w.finish()).unwrap().unwrap();
+        let session = nex::MatchmakeSession {
+            max_participants: 4,
+            participation_policy,
+            game_mode: 7,
+            open_participation: true,
+            user_password: password.into(),
+            ..Default::default()
+        };
+        let mut w = nex::stream::Writer::new();
+        w.structure(0, |w| {
+            session.write(w);
+            w.list::<u64>(&[], |w, p| w.u64(*p));
+            w.u32(0);
+            w.u32(0);
+            w.string("");
+            w.u16(1);
+        });
+        service.call(&client, 109, 38, &w.finish()).unwrap().unwrap();
     }
 }
 

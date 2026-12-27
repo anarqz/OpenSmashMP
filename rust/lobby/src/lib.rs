@@ -278,6 +278,8 @@ pub struct Status {
     pub online: usize,
     pub rooms: usize,
     pub open_rooms: usize,
+    /// Rooms on the public lobby's code: nobody finds those of another without knowing it.
+    pub public_rooms: usize,
     /// Players in a room with another.
     pub playing: usize,
     pub searching: usize,
@@ -406,6 +408,11 @@ impl Lobby {
         self.clients.values().filter(|c| c.verified).map(|c| c.account.clone()).collect()
     }
 
+    /// Whether `account` is in the lobby on the public code, where strangers meet it.
+    pub fn in_public(&self, account: &str) -> bool {
+        self.by_account.get(account).is_some_and(|ip| self.part(*ip).code == PUBLIC)
+    }
+
     /// `account` may not play until `until` (unix seconds; past every ticket it may hold): out now if it is in. Whether
     /// it was.
     pub fn bar(&mut self, account: &str, until: u64) -> bool {
@@ -495,6 +502,7 @@ impl Lobby {
             online: self.clients.len() - self.pending,
             rooms: self.rooms.len(),
             open_rooms: self.rooms.values().filter(|r| r.open()).count(),
+            public_rooms: self.rooms.values().filter(|r| self.part(r.owner).code == PUBLIC).count(),
             playing: self.rooms.keys().map(|s| self.members(s).len()).filter(|n| *n > 1).sum(),
             searching: self.groups.values().map(|g| g.searching.len()).sum(),
         }

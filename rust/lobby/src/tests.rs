@@ -564,6 +564,17 @@ fn adverts() {
 }
 
 #[test]
+fn rooms_of_the_public_code_are_told_apart() {
+    let mut net = Net::new();
+    let (ours, public) = (net.player(), net.player_with(|g| g.code = PUBLIC));
+    net.room(&ours, &[]);
+    net.room(&public, &[]);
+    let s = net.lobby.status();
+    assert_eq!((s.rooms, s.open_rooms, s.public_rooms), (2, 2, 1));
+    assert_eq!(["id1", "id2", "nobody"].map(|a| net.lobby.in_public(a)), [false, true, false]);
+}
+
+#[test]
 fn join_handshake() {
     let mut net = Net::new();
     let (host, guest) = (net.player(), net.player());
