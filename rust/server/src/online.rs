@@ -29,13 +29,13 @@ use crate::services::Services;
 pub const PREFACE: &[u8; 8] = b"SSBUNEX1";
 const HEAD: usize = PREFACE.len() + 8;
 /// The game's NEX access key, and the ports it signs in and then plays on.
-const ACCESS_KEY: &str = "9587602b";
+pub(crate) const ACCESS_KEY: &str = "9587602b";
 const SIGN_IN: u16 = 60000;
 const SECURE: u16 = 60001;
 /// The participation policy of an arena that only its owner's friends can join.
 const FRIENDS_ONLY: u32 = 98;
 /// What arena IDs are made of: nothing that looks like another (no 0, O, 1, I or Z).
-const ARENA_IDS: &str = "23456789ABCDEFGHJKLMNPQRSTUVWXY";
+pub(crate) const ARENA_IDS: &str = "23456789ABCDEFGHJKLMNPQRSTUVWXY";
 /// Streams in all, and of one player (sign-in, play, and one of each still closing).
 const STREAMS: usize = 4096;
 const STREAMS_PER_PLAYER: usize = 4;

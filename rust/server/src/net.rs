@@ -128,12 +128,12 @@ async fn datagrams(udp: UdpSocket, lobby: Arc<Mutex<Lobby>>, online: Arc<Online>
 
 /// The connections open from each address, at most [`REQUESTS_PER_HOST`].
 #[derive(Clone, Default)]
-struct Hosts(Arc<Mutex<HashMap<IpAddr, usize>>>);
+pub(crate) struct Hosts(Arc<Mutex<HashMap<IpAddr, usize>>>);
 
-struct Place(Hosts, IpAddr);
+pub(crate) struct Place(Hosts, IpAddr);
 
 impl Hosts {
-    fn enter(&self, host: IpAddr) -> Option<Place> {
+    pub(crate) fn enter(&self, host: IpAddr) -> Option<Place> {
         let mut open = self.0.lock().expect("not poisoned");
         let n = open.entry(host).or_default();
         // (the HTTPS front on this machine brings everybody's)

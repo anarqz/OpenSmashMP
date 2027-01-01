@@ -152,6 +152,25 @@ The game's Online mode has its own bucket in NobodyPlaysLonelyNow's NEX server.
   third on, for staff to review. Strikes count within 24 hours and are kept in memory only.
 - `off` does nothing.
 
+### Players on a Nintendo Switch
+
+**Not yet tried on a console.** With `--switch-port`, `--switch-address`, `--switch-cert` and `--switch-key` (and
+`--signin-bind`), the server has a door for the game on a Nintendo Switch with the Infinity SDK's patch
+(OpenSmash-Ultimate's `nx/`). Such a game is in no lobby: the patch takes a seat on the sign-in listener with the player's
+pass, and the game signs in to the Online mode with the lobby ticket the seat gives it.
+
+- The HTTPS front must pass on `GET /seat/v1/status`, `POST /seat/v1/sessions` and `GET`/`DELETE /seat/v1/sessions/ID`
+  to the sign-in listener, at the address the server is listed by. `signin.rs` says what they answer.
+- Open TCP `PORT` (TLS) and UDP `PORT` to `PORT+4` to the internet.
+- The game trusts the one certificate the server gives it, under the name `opensmashmp.game`. Every server makes its own:
+
+      openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -keyout switch.key -out switch.pem -subj "/CN=OpenSmashMP" \
+        -addext "subjectAltName=DNS:opensmashmp.game" -addext "basicConstraints=critical,CA:TRUE"
+
+Players on a Switch meet each other only, in Quickplay and Battle Arenas of their own: the door has a game server of its
+own. Their consoles talk to each other directly, so two behind one router can't play each other, and nothing is passed on
+for those whose routers don't let them connect. They are not counted in the list of servers or on the portal's pages yet,
+and no match of theirs earns mastery points.
 ### What the Infinity portal reads
 
 With `--portal-token-file FILE` (and `--signin-bind`), the sign-in listener also answers the Infinity portal, which

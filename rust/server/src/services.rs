@@ -31,8 +31,19 @@ const CONDUCT_AT: usize = 52;
 const ARENA: u32 = 7;
 const PASSWORD_AT: std::ops::Range<usize> = 180..189;
 
+/// Whose account a player of the Online mode is, by the id the game server knows them by.
+pub trait Who: Send + Sync + 'static {
+    fn account(&self, pid: u64) -> Option<String>;
+}
+
+impl Who for Players {
+    fn account(&self, pid: u64) -> Option<String> {
+        Players::account(self, pid)
+    }
+}
+
 pub struct Services {
-    players: Arc<Players>,
+    players: Arc<dyn Who>,
     results: Arc<Mutex<Results>>,
 }
 
@@ -43,7 +54,7 @@ fn written(write: impl FnOnce(&mut Writer)) -> Outcome {
 }
 
 impl Services {
-    pub fn new(players: Arc<Players>, results: Arc<Mutex<Results>>) -> Self {
+    pub fn new(players: Arc<dyn Who>, results: Arc<Mutex<Results>>) -> Self {
         Services { players, results }
     }
 
@@ -178,7 +189,7 @@ mod tests {
 
     #[test]
     fn an_arenas_password_is_not_shown() {
-        let s = Services::new(Arc::default(), Arc::new(Mutex::new(Results::in_memory().unwrap())));
+        let s = Services::new(Arc::<Players>::default(), Arc::new(Mutex::new(Results::in_memory().unwrap())));
         let shown = |game_mode, length| {
             let mut room = MatchmakeSession { game_mode, application_data: vec![1; length], ..Default::default() };
             s.shown(&mut room);

@@ -9,8 +9,10 @@ mod net;
 mod online;
 mod pages;
 mod portal;
+mod seats;
 mod services;
 mod signin;
+mod switch;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -49,6 +51,15 @@ Signing in with an Infinity account (off without --signin-bind):
                              GET /seat/v1/players/GAMERTAG and GET /seat/v1/fights on the sign-in listener (needs
                              --signin-bind)
 
+Players on a Nintendo Switch, with the Infinity SDK's patch (off without --switch-port; needs --signin-bind, whose
+HTTPS front must also pass on /seat/v1/status and /seat/v1/sessions; the four go together):
+  --switch-port PORT         the TCP port their game's Online mode comes to, over TLS, and the first of five UDP ports
+                             (PORT to PORT+4: what its router does, and which port it plays on); 65531 at most
+  --switch-address IPV4      the public address consoles reach this computer at
+  --switch-cert FILE         the certificate their game is shown (PEM): one, signed with its own key, for the name
+                             opensmashmp.game. The patch trusts it as this server gives it
+  --switch-key FILE          its key (PEM)
+
 Listing at a Beholder (off without --beholder; with --signin-bind, --endpoint and --audience are the same URL):
   --beholder URL             the Beholder (e.g. https://beholder.anarqz.dev)
   --endpoint URL             what players reach: https://host, the host the game plays on (required with --beholder)
@@ -84,6 +95,30 @@ struct Settings {
     beholder_key: Option<PathBuf>,
     /// The app's secret ("": none, the server's own key is used).
     app_secret: String,
+    switch_port: Option<u16>,
+    switch_address: Option<std::net::Ipv4Addr>,
+    switch_cert: Option<PathBuf>,
+    switch_key: Option<PathBuf>,
+}
+
+impl Settings {
+    /// The Switch's door, if the server has one.
+    fn switch(&self) -> Result<Option<switch::Settings>, String> {
+        let all = (self.switch_port, self.switch_address, &self.switch_cert, &self.switch_key);
+        let (port, public, certificate, key) = match all {
+            (None, None, None, None) => return Ok(None),
+            (Some(port), Some(public), Some(certificate), Some(key)) => (port, public, certificate.clone(), key.clone()),
+            _ => return Err("--switch-port, --switch-address, --switch-cert and --switch-key go together".into()),
+        };
+        if self.signin.is_none() {
+            return Err("--switch-port needs --signin-bind: consoles take their seat on that listener".into());
+        }
+        let IpAddr::V4(bind) = self.bind else { return Err("--switch-port needs an IPv4 --bind".into()) };
+        if port == 0 || port > 65531 || (port..=port + 4).contains(&self.port) {
+            return Err("--switch-port: 1 to 65531, and --port is none of the five from it on".into());
+        }
+        Ok(Some(switch::Settings { bind, port, public, certificate, key }))
+    }
 }
 
 /// A URL a setting takes: https, or http on this machine (tests).
@@ -153,6 +188,10 @@ fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> 
         capacity: 1000,
         beholder_key: None,
         app_secret: String::new(),
+        switch_port: None,
+        switch_address: None,
+        switch_cert: None,
+        switch_key: None,
     };
     if let Ok(mode) = std::env::var("NEX_FLOOD") {
         s.lobby.flood = mode.parse().unwrap_or_default();
@@ -187,6 +226,10 @@ fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> 
             "--capacity" => s.capacity = read(&name, &value)?,
             "--beholder-key" => s.beholder_key = Some(value.into()),
             "--app-secret-file" => s.app_secret = app_secret(&value)?,
+            "--switch-port" => s.switch_port = Some(read(&name, &value)?),
+            "--switch-address" => s.switch_address = Some(read(&name, &value)?),
+            "--switch-cert" => s.switch_cert = Some(value.into()),
+            "--switch-key" => s.switch_key = Some(value.into()),
             _ => return Err(format!("{name}: no such option (--help lists them)")),
         }
     }
@@ -210,6 +253,7 @@ fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> 
     if s.beholder.is_some() && s.signin.is_some() && s.endpoint != s.audience {
         return Err("--endpoint and --audience: the same URL, which players connect to and their passes name".into());
     }
+    s.switch()?;
     Ok(s)
 }
 
@@ -234,7 +278,7 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), String> {
     let s = settings(std::env::args().skip(1))?;
-    let (secret, flood) = (s.lobby.secret.clone(), s.lobby.flood);
+    let (secret, flood, switch) = (s.lobby.secret.clone(), s.lobby.flood, s.switch()?);
     let infinity = match s.audience.clone().filter(|_| s.signin.is_some()).or(s.endpoint.clone()) {
         Some(address) if s.signin.is_some() || s.beholder.is_some() => infinity_servers(&s, address)?,
         _ => Vec::new(),
@@ -250,7 +294,19 @@ async fn run() -> Result<(), String> {
         let tcp = signin::listen(at).await.map_err(|e| format!("cannot listen for sign-ins on {at}: {e}"))?;
         let players = Arc::new(signin::Players::new(infinity.clone(), s.ticket_minutes * 60));
         tracing::info!(%at, audience = s.audience, identity = s.identity, "sign-in open (HTTP, this machine only): POST /signin/v1/ticket");
-        let mut router = signin::router(players.clone(), secret, server.lobby());
+        let mut door = None;
+        if let Some(switch) = &switch {
+            let seats = Arc::<seats::Seats>::default();
+            let results = server.watch().1.results();
+            let opened = switch::Door::open(switch, secret.clone(), seats.clone(), results).await;
+            let opened = opened.map_err(|e| format!("cannot open the Switch's door on port {}: {e}", switch.port))?;
+            let (endpoint, authority) = opened.told();
+            tracing::info!(endpoint, "the Switch's door is open (TLS; UDP on this port and the four after it)");
+            door = Some(signin::Door { seats, endpoint, authority });
+            beside.spawn(opened.run());
+        }
+        let seats = door.as_ref().map(|d| d.seats.clone());
+        let mut router = signin::router(players.clone(), secret, server.lobby(), door);
         if let Some(token) = s.portal_token.clone() {
             let fights = Arc::new(fights::Fights::default());
             beside.spawn(fights.clone().keep(server.lobby(), server.watch().1));
@@ -259,7 +315,7 @@ async fn run() -> Result<(), String> {
                 /seat/v1/players/GAMERTAG, /seat/v1/fights");
         }
         beside.spawn(signin::serve(tcp, router));
-        beside.spawn(players.keep(server.lobby()));
+        beside.spawn(players.keep(server.lobby(), seats));
     }
     if let (Some(beholder), Some(infinity)) = (&s.beholder, infinity.first().cloned()) {
         let listing = beholder::Settings {
@@ -418,6 +474,24 @@ mod tests {
         std::fs::create_dir(file(".also1")).unwrap();
         assert_eq!(infinity_servers(&s, me.into()).unwrap().len(), 1, "without the one that cannot be opened");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_switchs_door_is_whole_or_not_there() {
+        let file = std::env::temp_dir().join(format!("opensmashmp-switch-secret-{}", std::process::id()));
+        std::fs::write(&file, b"sixteen bytes...").unwrap();
+        let given = |more: &[&str]| with(&[&["--ticket-secret-file", file.to_str().unwrap()][..], more].concat());
+        let signin = ["--signin-bind", "127.0.0.1:0", "--audience", "https://a.example.net"];
+        let door = ["--switch-port", "39431", "--switch-address", "203.0.113.20", "--switch-cert", "c.pem", "--switch-key", "c.key"];
+        assert!(given(&signin).ok().unwrap().switch().unwrap().is_none());
+        let s = given(&[&signin[..], &door].concat()).ok().unwrap().switch().unwrap().unwrap();
+        assert_eq!((s.port, s.public, s.bind), (39431, [203, 0, 113, 20].into(), [0, 0, 0, 0].into()));
+        assert!(given(&door).err().unwrap().contains("--signin-bind"));
+        assert!(given(&[&signin[..], &door[..6]].concat()).err().unwrap().contains("go together"));
+        for (option, bad) in [("--switch-port", "39419"), ("--switch-port", "65532"), ("--switch-address", "host"), ("--bind", "::")] {
+            assert!(given(&[&signin[..], &door, &[option, bad]].concat()).is_err(), "{option} {bad}");
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

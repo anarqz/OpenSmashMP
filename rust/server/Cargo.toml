@@ -25,9 +25,15 @@ socket2 = "0.5"
 # The Infinity SDK: who a player is, whether they still may play, and the server's place in the list
 infinity = { git = "https://github.com/InfinityMP/infinity-sdk", rev = "93ffcdd3f3565b8a97a7d69e0b66f04ed58e6e3a" }
 getrandom = "0.2"
+# The Switch's door: TLS, as NobodyPlaysLonelyNow's NEX server has it
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls-pki-types = { version = "1", features = ["std"] }
 
 [dev-dependencies]
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"] }
 # Passes for the tests
 identity-token = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "215125026171a67cfcc1b25395fc688a015a9063" }
 ed25519-dalek = "2"
+# A certificate for the tests of the Switch's door
+rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
