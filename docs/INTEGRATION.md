@@ -51,7 +51,8 @@ SmashStation is a snapshot of OpenSmash **v0.6.0**, with no shared git history. 
 
 Unlike MKWRecompMP, the console compiles each player's game on first launch, so it needs no PC helper installer.
 
-The `infinity` branch adds the Infinity network: the SDK in the PS5 launcher, the sign-in page, the ticket from
+The `infinity` branch adds the Infinity network: the SDK in the PS5 launcher, the SDK's own account page (`infinity_page`,
+phone mode: a QR code, then Infinity's Discord sign-in), as MKWRecompMP's, the ticket from
 `POST /signin/v1/ticket`, and `SSBU_OFFICIAL_LOBBY` pointing at this server.
 
 ### The gap: one simulation
