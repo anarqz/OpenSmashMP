@@ -16,6 +16,7 @@
 //! routers, ssbu-recomp's protocol SU (it has no place for a ticket), and the ban list (bans are the seat server's).
 
 pub mod flood;
+mod maxping;
 mod online;
 pub mod ticket;
 pub mod wire;
@@ -75,6 +76,8 @@ pub struct Options {
     pub match_for: Duration,
     /// What is done about a player who floods the server ([`flood`]).
     pub flood: Mode,
+    /// Whether Quickplay's pairing asks [`Lobby::may_meet`]: only then are the games told their max ping is in force.
+    pub max_ping: bool,
 }
 
 /// Who makes a call of the server: a signed-in player, or an address before sign-in.
@@ -108,6 +111,7 @@ impl Options {
             search_for: Duration::from_secs(120),
             match_for: Duration::from_secs(180),
             flood: Mode::Watch,
+            max_ping: false,
         }
     }
 }
@@ -219,6 +223,8 @@ struct Client {
     verified: bool,
     seen: Instant,
     ping: Option<u16>,
+    /// Its max ping for Quickplay ([`maxping`]).
+    max_ping: maxping::MaxPing,
     account: String,
     name: String,
     /// As its ticket says ([`ticket::Player::platform`]).
@@ -503,6 +509,16 @@ impl Lobby {
             ROOMS if cookie => Some("rooms"),
             MATCH if cookie => Some("match"),
             _ => None,
+        }
+    }
+
+    /// Whether Quickplay may pair the players at these two addresses: each within the other's max ping. Always, unless
+    /// [`Options::max_ping`]; a player the lobby does not know has no limit.
+    pub fn may_meet(&self, a: u32, b: u32, now: Instant) -> bool {
+        let said = |ip: u32| self.clients.get(&ip).map(|c| (&c.max_ping, c.ping));
+        match (said(a), said(b)) {
+            (Some(a), Some(b)) if self.o.max_ping => maxping::meet(a, b, now),
+            _ => true,
         }
     }
 
@@ -885,6 +901,7 @@ impl Lobby {
             verified: false,
             seen: now,
             ping: None,
+            max_ping: maxping::MaxPing::default(),
             account: player.account,
             name: player.name,
             platform: 0,
@@ -931,6 +948,9 @@ impl Lobby {
                 self.sync(ip, now, true);
             }
         }
+        let c = self.clients.get_mut(&ip).expect("a player");
+        // (the max ping's tail follows PING_EXT_SIZE's fields and the 'N' 'P' and 'D' 'R' blocks: the last thing said)
+        let tail = c.max_ping.heard(p, PING_EXT_SIZE + 8, now).then(|| c.max_ping.pong_tail(self.o.max_ping, now));
         let c = &self.clients[&ip];
         let group = &self.groups[&c.part];
         let mut pong = Out::new(c.version, PONG).bytes(&p[12..20]);
@@ -938,6 +958,9 @@ impl Lobby {
         if c.version == V3 {
             let of_code = self.codes[&(V3, c.part.code.clone())];
             pong = pong.u16(count16(group.searching.len())).u16(count16(of_code));
+        }
+        if let Some(tail) = tail {
+            pong = pong.bytes(&tail);
         }
         self.to(ip, pong.done());
     }

@@ -856,21 +856,47 @@ fn the_platform_of_a_ticket_is_seen() {
     assert_eq!(seen.platforms, HashMap::from([("P2".into(), 2), ("P3".into(), 3)]));
 }
 
-/// OpenSmash 0.6.6's PING ends with its "max ping" and its search (runtime/net_maxping.h). The Online mode's pairing
-/// cannot honour a limit yet, so no PONG says one is in force: the game then shows none, as with a lobby of before.
+/// A PING of OpenSmash 0.6.6, with its "max ping" and its search at the end (runtime/net_maxping.h).
+fn max_ping(g: &Game, ping: u16, limit: u16, search: u8, elapsed: u16) -> Vec<u8> {
+    let p = g.packet(PING).u64(g.nonce).u64(99).u64(g.cookie).u16(ping);
+    // (PEERS it has, LAN address and port, direct flags; 'N' 'P' and 'D' 'R'; then the limit, the search, its seconds)
+    let p = p.u32(0).u32(0x0A00_0001).u16(40000).u8(3).u8(0).bytes(b"NP").u16(0).bytes(b"DR").u16(0);
+    p.bytes(b"ML").u8(1).u16(limit).u8(search).u16(elapsed).done()
+}
+
+/// Until the Online mode's pairing honours a limit, the PONG says none is in force: the game then shows none, as with a
+/// lobby of before, and any two players may meet.
 #[test]
-fn a_ping_with_a_max_ping_is_answered_as_any_other() {
+fn a_max_ping_is_answered_with_none_in_force_until_the_pairing_honours_it() {
     let mut net = Net::new();
+    let mut games = vec![];
     for (version, pong) in [(V2, 17), (V3, 21)] {
         let g = net.player_with(|g| g.version = version);
-        let p = g.packet(PING).u64(g.nonce).u64(99).u64(g.cookie).u16(35);
-        // (PEERS it has, LAN address and port, direct flags; 'N' 'P' and 'D' 'R'; then limit 50 ms, search 3, 18 s)
-        let p = p.u32(0).u32(0x0A00_0001).u16(40000).u8(3).u8(0).bytes(b"NP").u16(0).bytes(b"DR").u16(0);
-        net.send(&g, p.bytes(b"ML").u8(1).u16(50).u8(3).u16(18).done());
+        net.send(&g, max_ping(&g, 35, 50, 3, 18));
         let answer = net.first(&g, PONG).expect("a PONG");
-        assert_eq!((answer.len(), u64_at(&answer, 4)), (pong, 99));
+        assert_eq!((answer.len(), u64_at(&answer, 4)), (pong + maxping::PONG_TAIL, 99));
+        assert_eq!(answer[pong..], *b"ML\x01\0\0\0\0");
         assert_eq!(net.lobby.clients[&g.ip].ping, Some(35));
+        games.push(g);
     }
+    net.send(&games[1], max_ping(&games[1], 120, 0, 1, 0));
+    assert!(net.lobby.may_meet(games[0].ip, games[1].ip, net.now));
+}
+
+#[test]
+fn an_honoured_max_ping_keeps_apart_who_is_beyond_it() {
+    let mut net = Net::new();
+    net.lobby.o.max_ping = true;
+    let (strict, near, far) = (net.player(), net.player(), net.player());
+    net.send(&strict, max_ping(&strict, 90, 50, 1, 0));
+    let answer = net.first(&strict, PONG).expect("a PONG");
+    assert_eq!(answer[answer.len() - maxping::PONG_TAIL..], [b'M', b'L', 1, 0, 50, 1, 44], "50 ms, for 300 s");
+    net.send(&near, max_ping(&near, 40, 0, 1, 0));
+    net.send(&far, max_ping(&far, 80, 0, 1, 0));
+    assert!(net.lobby.may_meet(strict.ip, near.ip, net.now), "its own 90 ms is not counted");
+    assert!(!net.lobby.may_meet(strict.ip, far.ip, net.now) && !net.lobby.may_meet(far.ip, strict.ip, net.now));
+    assert!(net.lobby.may_meet(strict.ip, far.ip, net.now + maxping::LAPSE), "five minutes of the search");
+    assert!(net.lobby.may_meet(strict.ip, 0x0A0D_FFFF, net.now), "a player the lobby does not know");
 }
 
 impl Net {
