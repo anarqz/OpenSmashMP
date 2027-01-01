@@ -3,6 +3,7 @@
 //! Made-up games against the lobby, on a clock of the test's own.
 
 use super::*;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const SECRET: &[u8] = b"a test secret, of these tests only";
 const BCAST: u32 = BROADCASTS[0];
@@ -927,27 +928,69 @@ fn an_arena_host_is_told_of_no_limit() {
     }
 }
 
-/// Asked whether a search is an arena's only early on and before a wish; an arena with no limit runs nothing out, and
-/// a Quickplay going on with its search is held to a limit set since, for five minutes.
-#[test]
-fn an_arena_is_asked_of_sparingly_and_its_search_runs_nothing_out() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let mut net = Net::with(|o| o.max_ping = true);
-    let host = net.player();
-    let (asked, counted) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let (in_arena, count) = (asked.clone(), counted.clone());
+/// The game server's answer to "in an arena?", which a test changes, and how many times it was asked.
+fn arena_asked(net: &mut Net) -> (Arc<AtomicBool>, Arc<AtomicUsize>) {
+    let (arena, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let (answer, count) = (arena.clone(), asked.clone());
     net.lobby.set_arena(Box::new(move |_| {
         count.fetch_add(1, Ordering::Relaxed);
-        in_arena.load(Ordering::Relaxed) == 1
+        answer.load(Ordering::Relaxed)
     }));
-    asked.store(1, Ordering::Relaxed);
+    (arena, asked)
+}
+
+/// Whether a search is an arena's is asked in its first 10 s only, while nothing is to be wished.
+#[test]
+fn an_arena_is_asked_of_early_in_a_search() {
+    let mut net = Net::with(|o| o.max_ping = true);
+    let host = net.player();
+    let (_, asked) = arena_asked(&mut net);
     net.send(&host, max_ping(&host, 20, 0, 1, 0));
-    assert_eq!(counted.load(Ordering::Relaxed), 1);
+    net.now += Duration::from_secs(5);
+    net.send(&host, max_ping(&host, 20, 0, 1, 5));
+    assert_eq!(asked.load(Ordering::Relaxed), 2, "each PING of its first 10 s");
     net.now += Duration::from_secs(20);
-    net.send(&host, max_ping(&host, 20, 0, 1, 20));
-    assert_eq!(counted.load(Ordering::Relaxed), 1, "not after 10 s");
-    asked.store(0, Ordering::Relaxed);
+    net.send(&host, max_ping(&host, 20, 0, 1, 25));
     net.now += maxping::LAPSE;
+    net.send(&host, max_ping(&host, 20, 0, 1, 325));
+    assert_eq!(asked.load(Ordering::Relaxed), 2, "not after 10 s, nor with no limit to run out");
+}
+
+/// Asked once more just before a wish: an arena then is told of no limit and no wish, and never asked again.
+#[test]
+fn an_arena_is_asked_of_before_a_wish() {
+    for arena in [true, false] {
+        let mut net = Net::with(|o| o.max_ping = true);
+        let player = net.player();
+        let (in_arena, asked) = arena_asked(&mut net);
+        net.send(&player, max_ping(&player, 20, 50, 1, 0));
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        net.all(&player, PONG);
+        in_arena.store(arena, Ordering::Relaxed);
+        net.now += maxping::LAPSE;
+        net.send(&player, max_ping(&player, 20, 50, 1, 300));
+        let answer = net.all(&player, PONG).pop().expect("a PONG");
+        assert_eq!(asked.load(Ordering::Relaxed), 2, "one more ask (arena {arena})");
+        let wished = answer.len() == 21 + 4 + maxping::PONG_TAIL;
+        assert_eq!(wished, !arena, "a wish only out of an arena");
+        assert_eq!(answer[answer.len() - maxping::PONG_TAIL..], *b"ML\x01\0\0\0\0");
+        net.now += Duration::from_secs(1);
+        net.send(&player, max_ping(&player, 20, 50, 1, 301));
+        assert_eq!(asked.load(Ordering::Relaxed), 2, "asked no more (arena {arena})");
+    }
+}
+
+/// An arena with no limit runs nothing out: a Quickplay going on with its search is held to a limit set since, for
+/// five minutes.
+#[test]
+fn an_arenas_search_runs_nothing_out() {
+    let mut net = Net::with(|o| o.max_ping = true);
+    let host = net.player();
+    let (in_arena, _) = arena_asked(&mut net);
+    in_arena.store(true, Ordering::Relaxed);
+    net.send(&host, max_ping(&host, 20, 0, 1, 0));
+    in_arena.store(false, Ordering::Relaxed);
+    net.now += maxping::LAPSE + Duration::from_secs(20);
     net.send(&host, max_ping(&host, 20, 0, 0, 0));
     net.send(&host, max_ping(&host, 20, 50, 0, 0));
     net.now += Duration::from_secs(2);
