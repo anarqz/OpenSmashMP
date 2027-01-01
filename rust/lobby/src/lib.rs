@@ -28,7 +28,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flood::{Flood, Flooding, Mode};
 pub use maxping::Limits;
-pub use online::{Event, Seat, Together};
+pub use online::{Event, InArena, Seat, Together};
 use tracing::{debug, info, warn};
 use wire::*;
 
@@ -350,6 +350,7 @@ pub struct Lobby {
     out: Vec<(SocketAddr, Vec<u8>)>,
     events: Vec<Event>,
     together: Option<Together>,
+    arena: Option<InArena>,
     /// Accounts that may not play, until (unix seconds): the tickets they still hold are refused until then.
     barred: HashMap<String, u64>,
     /// Players who left since the last call: their account, and the internet address they played from.
@@ -393,6 +394,7 @@ impl Lobby {
             out: Vec::new(),
             events: Vec::new(),
             together: None,
+            arena: None,
             barred: HashMap::new(),
             departed: Vec::new(),
             fought: Vec::new(),
@@ -901,7 +903,7 @@ impl Lobby {
             verified: false,
             seen: now,
             ping: None,
-            max_ping: maxping::MaxPing::default(),
+            max_ping: maxping::MaxPing::new(rand::random()),
             account: player.account,
             name: player.name,
             platform: 0,
@@ -948,12 +950,7 @@ impl Lobby {
                 self.sync(ip, now, true);
             }
         }
-        let c = self.clients.get_mut(&ip).expect("a player");
-        // (the max ping's tail follows PING_EXT_SIZE's fields and the 'N' 'P' and 'D' 'R' blocks: the last thing said)
-        let tail = c.max_ping.heard(p, PING_EXT_SIZE + 8, now).then(|| {
-            self.limits.heard(ip, &c.max_ping, c.ping);
-            c.max_ping.pong_tail(self.o.max_ping, now)
-        });
+        let tail = self.max_ping(ip, p, now);
         let c = &self.clients[&ip];
         let group = &self.groups[&c.part];
         let mut pong = Out::new(c.version, PONG).bytes(&p[12..20]);
@@ -966,6 +963,18 @@ impl Lobby {
             pong = pong.bytes(&tail);
         }
         self.to(ip, pong.done());
+    }
+
+    /// A PING's max ping (the tail after PING_EXT_SIZE's fields and the 'N' 'P' and 'D' 'R' blocks, the last thing said):
+    /// kept for the pairing, with the player's ping (a game that says none has no limit), and the PONG's tail to answer.
+    fn max_ping(&mut self, ip: u32, p: &[u8], now: Instant) -> Option<Vec<u8>> {
+        let c = self.clients.get_mut(&ip).expect("a player");
+        let heard = c.max_ping.heard(p, PING_EXT_SIZE + 8, now);
+        let limited = heard && c.max_ping.limited_search() && self.o.max_ping;
+        let arena = limited && self.arena.as_mut().is_some_and(|in_arena| in_arena(ip));
+        let c = self.clients.get_mut(&ip).expect("a player");
+        self.limits.heard(ip, c.max_ping.limit(arena), c.ping);
+        heard.then(|| c.max_ping.pong_tail(self.o.max_ping && !arena, now))
     }
 
     /// Whether a player's datagram may be carried: from a real address, not too big, within its rates.

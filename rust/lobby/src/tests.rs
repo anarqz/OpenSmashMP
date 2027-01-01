@@ -905,6 +905,31 @@ fn an_honoured_max_ping_keeps_apart_who_is_beyond_it() {
     assert!(limits.may_meet(strict.ip, far.ip, net.now), "a player who left is forgotten");
 }
 
+/// A Battle Arena's host says it as a search: the game server says it is in one, and nothing is in force.
+#[test]
+fn an_arena_host_is_told_of_no_limit() {
+    let mut net = Net::with(|o| o.max_ping = true);
+    let (host, guest) = (net.player(), net.player());
+    let arena = host.ip;
+    net.lobby.set_arena(Box::new(move |ip| ip == arena));
+    net.send(&host, max_ping(&host, 20, 50, 1, 0));
+    let answer = net.first(&host, PONG).expect("a PONG");
+    assert_eq!(answer[answer.len() - maxping::PONG_TAIL..], *b"ML\x01\0\0\0\0");
+    net.send(&guest, max_ping(&guest, 150, 0, 1, 0));
+    assert!(net.lobby.limits().may_meet(host.ip, guest.ip, net.now));
+}
+
+/// A game that says no max ping (OpenSmash before 0.6.6, SmashStation) has none, but its ping counts for one that does.
+#[test]
+fn the_ping_of_a_game_without_a_limit_counts_too() {
+    let mut net = Net::with(|o| o.max_ping = true);
+    let (strict, old) = (net.player(), net.player());
+    net.send(&strict, max_ping(&strict, 20, 50, 1, 0));
+    net.send(&old, old.packet(PING).u64(old.nonce).u64(99).u64(old.cookie).u16(150).done());
+    assert!(net.first(&old, PONG).is_some_and(|p| p.len() == 21), "its PONG as ever");
+    assert!(!net.lobby.limits().may_meet(strict.ip, old.ip, net.now));
+}
+
 impl Net {
     fn room_open(&mut self, host: &Game) -> Session {
         let session: Session = rand::random();

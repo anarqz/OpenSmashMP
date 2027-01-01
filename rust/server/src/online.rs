@@ -177,6 +177,12 @@ impl Online {
             }
             last.get(&pair).is_some_and(|at| now.saturating_duration_since(*at) < STILL_TALK)
         }));
+        // (a Battle Arena's host is told of no max ping, and never asked to search again: maxping.rs)
+        let (service, who) = (nex.service(), players.clone());
+        locked(&lobby).set_arena(Box::new(move |ip| {
+            let Some(pid) = who.pid_at(ip) else { return false };
+            service.rooms().iter().any(|r| r.made && r.players.iter().any(|(p, _)| *p == pid))
+        }));
         let (drops, mut dropped) = tokio::sync::mpsc::unbounded_channel::<(String, IpAddr)>();
         let kept = results.clone();
         tokio::spawn(async move {

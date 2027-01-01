@@ -36,6 +36,8 @@ pub enum Event {
 
 /// Whether the game server has put two players in one match.
 pub type Together = Box<dyn FnMut(u32, u32) -> bool + Send>;
+/// Whether the game server has a player in a Battle Arena (one a player opened, not one a search did).
+pub type InArena = Box<dyn FnMut(u32) -> bool + Send>;
 
 impl Part {
     fn bytes(&self) -> Vec<u8> {
@@ -53,6 +55,12 @@ impl Part {
 impl Lobby {
     pub fn set_together(&mut self, together: Together) {
         self.together = Some(together);
+    }
+
+    /// Asked, with this lobby's lock held, of a player whose game says a search with a limit: its max ping holds in no
+    /// Battle Arena ([`crate::maxping`]).
+    pub fn set_arena(&mut self, arena: InArena) {
+        self.arena = Some(arena);
     }
 
     /// What happened since the last call.
