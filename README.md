@@ -68,6 +68,10 @@ What the Python server has and this one does not:
 - Protocol SU, for ssbu-recomp's games: it has no place for a ticket.
 - The ban list. Bans are to come from the accounts service.
 
+Neither has OpenSmash 0.6.6's "max ping" for Quickplay. The game says its limit with each PING; this server answers
+without one, so the game shows no limit and the search is open to everyone. Honouring it needs NobodyPlaysLonelyNow's
+matchmaking to let this server refuse a pair of players.
+
 ### The game's own Online mode
 
 Quickplay and Battle Arenas run on the NEX server of

@@ -856,6 +856,23 @@ fn the_platform_of_a_ticket_is_seen() {
     assert_eq!(seen.platforms, HashMap::from([("P2".into(), 2), ("P3".into(), 3)]));
 }
 
+/// OpenSmash 0.6.6's PING ends with its "max ping" and its search (runtime/net_maxping.h). The Online mode's pairing
+/// cannot honour a limit yet, so no PONG says one is in force: the game then shows none, as with a lobby of before.
+#[test]
+fn a_ping_with_a_max_ping_is_answered_as_any_other() {
+    let mut net = Net::new();
+    for (version, pong) in [(V2, 17), (V3, 21)] {
+        let g = net.player_with(|g| g.version = version);
+        let p = g.packet(PING).u64(g.nonce).u64(99).u64(g.cookie).u16(35);
+        // (PEERS it has, LAN address and port, direct flags; 'N' 'P' and 'D' 'R'; then limit 50 ms, search 3, 18 s)
+        let p = p.u32(0).u32(0x0A00_0001).u16(40000).u8(3).u8(0).bytes(b"NP").u16(0).bytes(b"DR").u16(0);
+        net.send(&g, p.bytes(b"ML").u8(1).u16(50).u8(3).u16(18).done());
+        let answer = net.first(&g, PONG).expect("a PONG");
+        assert_eq!((answer.len(), u64_at(&answer, 4)), (pong, 99));
+        assert_eq!(net.lobby.clients[&g.ip].ping, Some(35));
+    }
+}
+
 impl Net {
     fn room_open(&mut self, host: &Game) -> Session {
         let session: Session = rand::random();
