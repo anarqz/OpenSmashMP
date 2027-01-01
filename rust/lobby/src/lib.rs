@@ -970,8 +970,8 @@ impl Lobby {
     fn max_ping(&mut self, ip: u32, p: &[u8], now: Instant) -> Option<Vec<u8>> {
         let c = self.clients.get_mut(&ip).expect("a player");
         let heard = c.max_ping.heard(p, PING_EXT_SIZE + 8, now);
-        let limited = heard && c.max_ping.limited_search() && self.o.max_ping;
-        let seen = limited && self.arena.as_mut().is_some_and(|in_arena| in_arena(ip));
+        let ask = heard && self.o.max_ping && c.max_ping.asks_arena(now);
+        let seen = ask && self.arena.as_mut().is_some_and(|in_arena| in_arena(ip));
         let c = self.clients.get_mut(&ip).expect("a player");
         let arena = c.max_ping.in_arena(seen);
         self.limits.heard(ip, &c.max_ping, arena, c.ping);

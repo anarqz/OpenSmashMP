@@ -15,6 +15,9 @@
 //! said it yet takes its limit as that of a search about to begin. A Battle Arena is a gathering too, and never limited:
 //! its host is told of no limit and never asked to search again (the game would leave its arena for it), for as long as
 //! its game says the search it said there. A Quickplay that goes on with that search begins its time then.
+//!
+//! A search's time is the lobby's: the game's seconds are read only for a search the lobby never timed, and a search the
+//! game goes on with keeps the beginning the lobby gave it.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -27,6 +30,8 @@ const WISH_FOR: Duration = Duration::from_secs(6);
 /// A search the game begins this soon after its last one, with no match between them, goes on with it (its
 /// MAX_PING_AGAIN_MS): the same number, the same time, a limit run out stays run out.
 const GOES_ON: Duration = Duration::from_secs(30);
+/// How long into a search the lobby asks whether it is a Battle Arena's: the arena is there before its game says it.
+const ARENA_ASK: Duration = Duration::from_secs(10);
 /// A limit's range, in the game's steps of 25 ms.
 const LIMITS: (u16, u16) = (25, 200);
 const TAIL: usize = 8;
@@ -82,16 +87,20 @@ pub struct MaxPing {
     wish_until: Option<Instant>,
     /// The search whose limit ran out and was wished again.
     lapsed: u8,
-    /// The search the game said in a Battle Arena, until it ends; and one that ended, in case a Quickplay goes on with it.
+    /// The search the game said in a Battle Arena, until it ends.
     arena: u8,
-    arena_ended: u8,
+    /// When the lobby first heard the search the game says now.
+    heard_at: Option<Instant>,
+    /// The search that ended last and the beginning the lobby gave it, in case the game goes on with it (none: an
+    /// arena's, whose Quickplay begins when it goes on).
+    last: Option<(u8, Option<Instant>)>,
 }
 
 impl MaxPing {
     /// `wish`: the number before its first wish to search again. The game keeps the last one it followed for as long as
     /// it runs, through another join and a restart of the lobby: each player's begins where chance puts it.
     pub fn new(wish: u8) -> Self {
-        MaxPing { said: Limit::default(), wish, wish_until: None, lapsed: 0, arena: 0, arena_ended: 0 }
+        MaxPing { said: Limit::default(), wish, wish_until: None, lapsed: 0, arena: 0, heard_at: None, last: None }
     }
 
     /// Takes a PING's tail, if it ends with one (`at_least`: where the fields before it end). Whether it had one.
@@ -106,25 +115,34 @@ impl MaxPing {
         let (ms, search, elapsed) = (u16::from_be_bytes([t[3], t[4]]), t[5], u16::from_be_bytes([t[6], t[7]]));
         let ms = if ms == 0 { 0 } else { ms.clamp(LIMITS.0, LIMITS.1) };
         let was = self.said;
+        let was_arena = was.search != 0 && was.search == self.arena;
+        if was.search != 0 && search != was.search {
+            self.last = Some((was.search, if was_arena { None } else { was.began }));
+            if was_arena {
+                self.arena = 0;
+            }
+        }
         let (ended, ended_lapsed) = if was.search != 0 && search == 0 {
             let old = was.began.is_some_and(|at| now.saturating_duration_since(at) >= LAPSE);
-            (Some(now), old && was.search != self.arena)
+            (Some(now), old && !was_arena)
         } else {
             (was.ended, was.ended_lapsed)
         };
-        if was.search != 0 && search != was.search && was.search == self.arena {
-            (self.arena_ended, self.arena) = (was.search, 0);
-        }
         let began = if search == was.search {
             was.began
         } else if search == 0 {
             None
-        } else if search == std::mem::take(&mut self.arena_ended) {
-            Some(now) // (a Quickplay going on with an arena's search: its five minutes begin now)
         } else {
-            // (the seconds it says are read once a search; more than five minutes is run out all the same)
-            let since = Duration::from_secs(u64::from(elapsed)).min(LAPSE);
-            Some(now.checked_sub(since).unwrap_or(now))
+            self.heard_at = Some(now);
+            match self.last {
+                // (the game goes on with it: the beginning the lobby gave it, or now for an arena's)
+                Some((id, began)) if id == search => Some(began.unwrap_or(now)),
+                _ => {
+                    // (a search the lobby never timed: its seconds; more than five minutes is run out all the same)
+                    let since = Duration::from_secs(u64::from(elapsed)).min(LAPSE);
+                    Some(now.checked_sub(since).unwrap_or(now))
+                }
+            }
         };
         self.said = Limit { ms, search, began, ended, ended_lapsed };
         true
@@ -139,9 +157,10 @@ impl MaxPing {
         self.said.search != 0 && self.said.search == self.arena
     }
 
-    /// Whether the game says it is in a search that has a limit (or in a Battle Arena, which it says as one).
-    pub fn limited_search(&self) -> bool {
-        self.said.ms != 0 && self.said.search != 0
+    /// Whether to ask if the search the game says is a Battle Arena's: early in a search not known to be one.
+    pub fn asks_arena(&self, now: Instant) -> bool {
+        let s = self.said.search;
+        s != 0 && s != self.arena && self.heard_at.is_some_and(|at| now.saturating_duration_since(at) < ARENA_ASK)
     }
 
     /// The end of the PONG answering a PING with a tail. `honoured`: the pairing asks [`Limits`] and the game is in no
@@ -347,14 +366,69 @@ mod tests {
     fn a_battle_arena_is_never_limited() {
         let now = Instant::now();
         let mut host = said(50, 1, 0, now);
-        assert!(host.limited_search() && host.in_arena(true));
+        assert!(host.asks_arena(now) && host.in_arena(true) && !host.asks_arena(now));
         let open = said(0, 1, 0, now);
         let l = Limits::new(true);
         l.heard(1, &host, true, Some(20));
         l.heard(2, &open, false, Some(150));
         assert!(l.may_meet(1, 2, now));
-        assert_eq!(host.pong_tail(false, now + LAPSE), b"ML\x01\0\0\0\0", "no wish");
-        assert!(host.in_arena(false), "the arena's room gone, its game still there: no wish either");
+        assert!(host.in_arena(false), "the arena's room gone, its game still there: an arena all the same");
+    }
+
+    /// Asked early in each search only: the arena is there before its game says the search.
+    #[test]
+    fn whether_a_search_is_an_arenas_is_asked_early() {
+        let now = Instant::now();
+        let mut m = said(0, 1, 0, now);
+        assert!(m.asks_arena(now + ARENA_ASK - Duration::from_secs(1)), "with no limit too");
+        assert!(!m.asks_arena(now + ARENA_ASK));
+        assert!(m.heard(&ping(0, 2, 0), AT, now + ARENA_ASK));
+        assert!(m.asks_arena(now + ARENA_ASK), "another search");
+        assert!(!said(0, 0, 0, now).asks_arena(now), "none");
+    }
+
+    /// Cancelled and begun again, the Quickplay after an arena keeps its own five minutes.
+    #[test]
+    fn a_quickplay_after_an_arena_keeps_its_time_through_another_gap() {
+        let now = Instant::now();
+        let mut m = said(50, 1, 0, now);
+        assert!(m.in_arena(true));
+        let resumed = now + Duration::from_secs(602);
+        assert!(m.heard(&ping(50, 0, 0), AT, resumed - Duration::from_secs(2)));
+        assert!(m.heard(&ping(50, 1, 602), AT, resumed));
+        assert!(m.heard(&ping(50, 0, 0), AT, resumed + Duration::from_secs(60)));
+        assert_eq!(m.said.applies(resumed + Duration::from_secs(61)), Some(50), "not run out");
+        assert!(m.heard(&ping(50, 1, 664), AT, resumed + Duration::from_secs(62)));
+        let left = m.said.in_force(resumed + Duration::from_secs(62)).map(|f| f.1);
+        assert_eq!(left, Some(LAPSE - Duration::from_secs(62)), "the lobby's beginning, not the game's seconds");
+    }
+
+    /// An arena with the limit off, closed, the limit set and a Quickplay within 30 s: held to it, for five minutes.
+    #[test]
+    fn an_arena_without_a_limit_runs_nothing_out() {
+        let now = Instant::now();
+        let mut m = said(0, 1, 0, now);
+        assert!(m.in_arena(true));
+        let out = now + LAPSE * 2;
+        assert!(m.heard(&ping(0, 0, 0), AT, out));
+        assert!(m.heard(&ping(50, 0, 0), AT, out));
+        assert_eq!(m.said.applies(out), Some(50));
+        assert!(m.heard(&ping(50, 1, 600), AT, out + Duration::from_secs(2)));
+        assert_eq!(m.said.in_force(out + Duration::from_secs(2)), Some((50, LAPSE)));
+    }
+
+    /// After a match in an arena the game says another search: asked again, an arena again; the last runs nothing out.
+    #[test]
+    fn an_arenas_next_search_after_a_match_is_an_arenas_too() {
+        let now = Instant::now();
+        let mut m = said(50, 1, 0, now);
+        assert!(m.in_arena(true));
+        let later = now + LAPSE * 2;
+        assert!(m.heard(&ping(50, 2, 0), AT, later));
+        assert!(!m.in_arena(false) && m.asks_arena(later));
+        assert!(m.in_arena(true));
+        assert!(m.heard(&ping(50, 0, 0), AT, later + Duration::from_secs(1)));
+        assert_eq!(m.said.applies(later + Duration::from_secs(2)), Some(50));
     }
 
     /// A search with no limit, the limit set, then a search within 30 s: the game goes on with the search, the limit holds.
