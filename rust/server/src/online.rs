@@ -409,6 +409,7 @@ impl AsyncWrite for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use opensmashmp_lobby::MaxPing;
 
     /// The rule itself is the lobby's (maxping.rs); here, that NEX's pids are asked as the lobby's addresses.
     #[test]
@@ -418,6 +419,12 @@ mod tests {
         assert!(a.is_some() && b.is_some());
         let accounts = Lobbied(players, Arc::new(Limits::new(true)));
         assert!(accounts.meets(7, 8), "nothing said of a limit");
+        let (now, tail) = (Instant::now(), |ms: u16| [b'M', b'L', 1, (ms >> 8) as u8, ms as u8, 1, 0, 0]);
+        let (mut strict, mut open) = (MaxPing::new(0), MaxPing::new(0));
+        assert!(strict.heard(&tail(50), 0, now) && open.heard(&tail(0), 0, now));
+        accounts.1.heard(0x0A0D_0002, &strict, false, Some(20));
+        accounts.1.heard(0x0A0D_0003, &open, false, Some(150));
+        assert!(!accounts.meets(7, 8) && !accounts.meets(8, 7), "150 ms beyond the searcher's 50");
         assert!(accounts.meets(7, 99), "a pid the lobby does not know");
         assert_eq!((accounts.0.ip_of(7), accounts.0.ip_of(99)), (Some(0x0A0D_0002), None));
     }

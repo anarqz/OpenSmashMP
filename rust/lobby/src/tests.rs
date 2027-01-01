@@ -917,6 +917,14 @@ fn an_arena_host_is_told_of_no_limit() {
     assert_eq!(answer[answer.len() - maxping::PONG_TAIL..], *b"ML\x01\0\0\0\0");
     net.send(&guest, max_ping(&guest, 150, 0, 1, 0));
     assert!(net.lobby.limits().may_meet(host.ip, guest.ip, net.now));
+    // Alone for five minutes, then its room gone before its game knows: never asked to search again.
+    net.now += maxping::LAPSE;
+    for arena in [true, false] {
+        net.lobby.set_arena(Box::new(move |_| arena));
+        net.send(&host, max_ping(&host, 20, 50, 1, 300));
+        let answer = net.first(&host, PONG).expect("a PONG");
+        assert_eq!(answer.len(), 21 + maxping::PONG_TAIL, "no wish (the arena's room there: {arena})");
+    }
 }
 
 /// A game that says no max ping (OpenSmash before 0.6.6, SmashStation) has none, but its ping counts for one that does.

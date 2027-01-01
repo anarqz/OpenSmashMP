@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flood::{Flood, Flooding, Mode};
-pub use maxping::Limits;
+pub use maxping::{Limits, MaxPing};
 pub use online::{Event, InArena, Seat, Together};
 use tracing::{debug, info, warn};
 use wire::*;
@@ -971,9 +971,10 @@ impl Lobby {
         let c = self.clients.get_mut(&ip).expect("a player");
         let heard = c.max_ping.heard(p, PING_EXT_SIZE + 8, now);
         let limited = heard && c.max_ping.limited_search() && self.o.max_ping;
-        let arena = limited && self.arena.as_mut().is_some_and(|in_arena| in_arena(ip));
+        let seen = limited && self.arena.as_mut().is_some_and(|in_arena| in_arena(ip));
         let c = self.clients.get_mut(&ip).expect("a player");
-        self.limits.heard(ip, c.max_ping.limit(arena), c.ping);
+        let arena = c.max_ping.in_arena(seen);
+        self.limits.heard(ip, &c.max_ping, arena, c.ping);
         heard.then(|| c.max_ping.pong_tail(self.o.max_ping && !arena, now))
     }
 
