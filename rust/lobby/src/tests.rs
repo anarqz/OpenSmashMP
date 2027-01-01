@@ -69,8 +69,13 @@ struct Net {
 
 impl Net {
     fn new() -> Self {
+        Self::with(|_| {})
+    }
+
+    fn with(change: impl FnOnce(&mut Options)) -> Self {
         let mut o = Options::new(SECRET.to_vec());
         (o.per_host, o.gate) = (1000, (1000.0, 1000.0)); // (every game here is at one address)
+        change(&mut o);
         Net { lobby: Lobby::new(o), now: Instant::now(), inbox: HashMap::new(), made: 0 }
     }
 
@@ -880,23 +885,24 @@ fn a_max_ping_is_answered_with_none_in_force_until_the_pairing_honours_it() {
         games.push(g);
     }
     net.send(&games[1], max_ping(&games[1], 120, 0, 1, 0));
-    assert!(net.lobby.may_meet(games[0].ip, games[1].ip, net.now));
+    assert!(net.lobby.limits().may_meet(games[0].ip, games[1].ip, net.now));
 }
 
 #[test]
 fn an_honoured_max_ping_keeps_apart_who_is_beyond_it() {
-    let mut net = Net::new();
-    net.lobby.o.max_ping = true;
+    let mut net = Net::with(|o| o.max_ping = true);
+    let limits = net.lobby.limits();
     let (strict, near, far) = (net.player(), net.player(), net.player());
     net.send(&strict, max_ping(&strict, 90, 50, 1, 0));
     let answer = net.first(&strict, PONG).expect("a PONG");
     assert_eq!(answer[answer.len() - maxping::PONG_TAIL..], [b'M', b'L', 1, 0, 50, 1, 44], "50 ms, for 300 s");
     net.send(&near, max_ping(&near, 40, 0, 1, 0));
     net.send(&far, max_ping(&far, 80, 0, 1, 0));
-    assert!(net.lobby.may_meet(strict.ip, near.ip, net.now), "its own 90 ms is not counted");
-    assert!(!net.lobby.may_meet(strict.ip, far.ip, net.now) && !net.lobby.may_meet(far.ip, strict.ip, net.now));
-    assert!(net.lobby.may_meet(strict.ip, far.ip, net.now + maxping::LAPSE), "five minutes of the search");
-    assert!(net.lobby.may_meet(strict.ip, 0x0A0D_FFFF, net.now), "a player the lobby does not know");
+    assert!(limits.may_meet(strict.ip, near.ip, net.now), "its own 90 ms is not counted");
+    assert!(!limits.may_meet(strict.ip, far.ip, net.now) && !limits.may_meet(far.ip, strict.ip, net.now));
+    assert!(limits.may_meet(strict.ip, far.ip, net.now + maxping::LAPSE), "five minutes of the search");
+    net.lobby.drop_client(far.ip, "test");
+    assert!(limits.may_meet(strict.ip, far.ip, net.now), "a player who left is forgotten");
 }
 
 impl Net {

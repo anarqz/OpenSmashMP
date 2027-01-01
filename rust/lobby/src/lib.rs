@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flood::{Flood, Flooding, Mode};
+pub use maxping::Limits;
 pub use online::{Event, Seat, Together};
 use tracing::{debug, info, warn};
 use wire::*;
@@ -76,7 +77,7 @@ pub struct Options {
     pub match_for: Duration,
     /// What is done about a player who floods the server ([`flood`]).
     pub flood: Mode,
-    /// Whether Quickplay's pairing asks [`Lobby::may_meet`]: only then are the games told their max ping is in force.
+    /// Whether Quickplay's pairing asks [`Lobby::limits`]: only then are the games told their max ping is in force.
     pub max_ping: bool,
 }
 
@@ -356,6 +357,8 @@ pub struct Lobby {
     /// Quickplay matches whose two games got together since the last call: (account, gamertag), host first.
     fought: Vec<[(String, String); 2]>,
     flood: Flood,
+    /// Each player's max ping, for the Online mode's pairing ([`Lobby::limits`]).
+    limits: Arc<Limits>,
 }
 
 fn count16(n: usize) -> u16 {
@@ -371,6 +374,7 @@ fn ldn_packet(version: u8, src: u32, dst: u32, kind: u8, body: &[u8]) -> Vec<u8>
 impl Lobby {
     pub fn new(o: Options) -> Self {
         Lobby {
+            limits: Arc::new(Limits::new(o.max_ping)),
             o,
             clients: HashMap::new(),
             by_addr: HashMap::new(),
@@ -512,14 +516,9 @@ impl Lobby {
         }
     }
 
-    /// Whether Quickplay may pair the players at these two addresses: each within the other's max ping. Always, unless
-    /// [`Options::max_ping`]; a player the lobby does not know has no limit.
-    pub fn may_meet(&self, a: u32, b: u32, now: Instant) -> bool {
-        let said = |ip: u32| self.clients.get(&ip).map(|c| (&c.max_ping, c.ping));
-        match (said(a), said(b)) {
-            (Some(a), Some(b)) if self.o.max_ping => maxping::meet(a, b, now),
-            _ => true,
-        }
+    /// Each player's max ping, for the Online mode's pairing to ask ([`Limits::may_meet`]) without this lobby's lock.
+    pub fn limits(&self) -> Arc<Limits> {
+        self.limits.clone()
     }
 
     pub fn status(&self) -> Status {
@@ -664,6 +663,7 @@ impl Lobby {
             self.dirty_rooms.insert(session);
         }
         self.dirty_clients.remove(&ip);
+        self.limits.forget(ip);
         let c = self.clients.remove(&ip).expect("a player");
         self.by_addr.remove(&c.at);
         self.by_account.remove(&c.account);
@@ -950,7 +950,10 @@ impl Lobby {
         }
         let c = self.clients.get_mut(&ip).expect("a player");
         // (the max ping's tail follows PING_EXT_SIZE's fields and the 'N' 'P' and 'D' 'R' blocks: the last thing said)
-        let tail = c.max_ping.heard(p, PING_EXT_SIZE + 8, now).then(|| c.max_ping.pong_tail(self.o.max_ping, now));
+        let tail = c.max_ping.heard(p, PING_EXT_SIZE + 8, now).then(|| {
+            self.limits.heard(ip, &c.max_ping, c.ping);
+            c.max_ping.pong_tail(self.o.max_ping, now)
+        });
         let c = &self.clients[&ip];
         let group = &self.groups[&c.part];
         let mut pong = Out::new(c.version, PONG).bytes(&p[12..20]);

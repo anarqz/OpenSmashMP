@@ -7,10 +7,12 @@
 //! before that, while the lobby wants the game to search again, 'M' 'S' 1 and a number it says for a few seconds.
 //!
 //! A limit counts the other player's own ping, never the player's own, and holds for five minutes of a search. The game's
-//! Online mode pairs its players on the NEX server, so the lobby only keeps what each game says: the pairing asks
-//! [`meet`]. When a limit runs out, the player is asked to search again: waiting alone, two players a limit kept apart
-//! would never meet.
+//! Online mode pairs its players on the NEX server, so the lobby only keeps what each game says, in [`Limits`], which the
+//! pairing asks. When a limit runs out, the player is asked to search again: waiting alone, two players a limit kept
+//! apart would never meet.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long a limit holds in a search.
@@ -21,12 +23,35 @@ const TAIL: usize = 8;
 pub const PONG_TAIL: usize = 7;
 const AGAIN: usize = 4;
 
-/// What one game said of its limit and its search.
-#[derive(Debug, Default)]
-pub struct MaxPing {
-    limit: u16,
+/// A player's limit in its search.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Limit {
+    ms: u16,
     search: u8,
     began: Option<Instant>,
+}
+
+impl Limit {
+    /// The limit holding now, and for how long more.
+    fn in_force(&self, now: Instant) -> Option<(u16, Duration)> {
+        let began = self.began.filter(|_| self.ms != 0 && self.search != 0)?;
+        let left = LAPSE.checked_sub(now.saturating_duration_since(began)).filter(|d| !d.is_zero())?;
+        Some((self.ms, left))
+    }
+
+    /// Whether an opponent with this ping is within the limit (an unknown ping is).
+    fn allows(&self, ping: Option<u16>, now: Instant) -> bool {
+        match (self.in_force(now), ping) {
+            (Some((ms, _)), Some(theirs)) => theirs <= ms,
+            _ => true,
+        }
+    }
+}
+
+/// What one game said of its limit and its search, and what the lobby answered.
+#[derive(Debug, Default)]
+pub struct MaxPing {
+    said: Limit,
     /// The number of the last wish, and until when it is said.
     wish: u8,
     wish_until: Option<Instant>,
@@ -44,36 +69,23 @@ impl MaxPing {
         if t[..3] != *b"ML\x01" {
             return false;
         }
-        let (limit, search, elapsed) = (u16::from_be_bytes([t[3], t[4]]), t[5], u16::from_be_bytes([t[6], t[7]]));
-        if search != self.search {
-            let since = Duration::from_secs(u64::from(elapsed));
-            self.began = (search != 0).then(|| now.checked_sub(since).unwrap_or(now));
-        }
-        (self.limit, self.search) = (limit, search);
+        let (ms, search, elapsed) = (u16::from_be_bytes([t[3], t[4]]), t[5], u16::from_be_bytes([t[6], t[7]]));
+        let began = if search == self.said.search {
+            self.said.began
+        } else {
+            (search != 0).then(|| now.checked_sub(Duration::from_secs(u64::from(elapsed))).unwrap_or(now))
+        };
+        self.said = Limit { ms, search, began };
         true
     }
 
-    /// The limit holding now, and for how long more.
-    fn in_force(&self, now: Instant) -> Option<(u16, Duration)> {
-        let began = self.began.filter(|_| self.limit != 0 && self.search != 0)?;
-        let left = LAPSE.checked_sub(now.saturating_duration_since(began)).filter(|d| !d.is_zero())?;
-        Some((self.limit, left))
-    }
-
-    /// Whether an opponent with this ping is within the limit (an unknown ping is).
-    fn allows(&self, ping: Option<u16>, now: Instant) -> bool {
-        match (self.in_force(now), ping) {
-            (Some((limit, _)), Some(ms)) => ms <= limit,
-            _ => true,
-        }
-    }
-
-    /// The end of the PONG answering a PING with a tail. `honoured`: the pairing asks [`meet`]; else no limit is in
+    /// The end of the PONG answering a PING with a tail. `honoured`: the pairing asks [`Limits`]; else no limit is in
     /// force, as with a lobby that does not know of them.
     pub fn pong_tail(&mut self, honoured: bool, now: Instant) -> Vec<u8> {
-        let force = self.in_force(now).filter(|_| honoured);
-        if honoured && force.is_none() && self.limit != 0 && self.search != 0 && self.lapsed != self.search {
-            self.lapsed = self.search;
+        let s = self.said;
+        let force = s.in_force(now).filter(|_| honoured);
+        if honoured && force.is_none() && s.ms != 0 && s.search != 0 && self.lapsed != s.search {
+            self.lapsed = s.search;
             self.wish = self.wish % 255 + 1;
             self.wish_until = Some(now + WISH_FOR);
         }
@@ -81,17 +93,54 @@ impl MaxPing {
         if self.wish_until.is_some_and(|until| now < until) {
             out.extend([b'M', b'S', 1, self.wish]);
         }
-        let (limit, left) = force.map_or((0, 0), |(limit, left)| (limit, left.as_secs().clamp(1, 0xFFFF) as u16));
+        let (ms, left) = force.map_or((0, 0), |(ms, left)| (ms, left.as_secs().clamp(1, 0xFFFF) as u16));
         out.extend([b'M', b'L', 1]);
-        out.extend(limit.to_be_bytes());
+        out.extend(ms.to_be_bytes());
         out.extend(left.to_be_bytes());
         out
     }
 }
 
-/// Whether two players may be paired: each within the other's limit. `ping`: each one's own, as its game says it.
-pub fn meet(a: (&MaxPing, Option<u16>), b: (&MaxPing, Option<u16>), now: Instant) -> bool {
-    a.0.allows(b.1, now) && b.0.allows(a.1, now)
+/// Every player's limit and own ping (as its game says it), by lobby address, for the Online mode's pairing.
+///
+/// Its lock is its own and taken last, with nothing held under it: the pairing asks while the NEX server's state is held,
+/// so it must never wait for the lobby's.
+#[derive(Debug, Default)]
+pub struct Limits {
+    /// Whether the pairing asks: only then is a limit said to be in force.
+    on: bool,
+    said: Mutex<HashMap<u32, (Limit, Option<u16>)>>,
+}
+
+impl Limits {
+    pub fn new(on: bool) -> Self {
+        Limits { on, said: Mutex::default() }
+    }
+
+    pub fn on(&self) -> bool {
+        self.on
+    }
+
+    /// Whether Quickplay may pair the players at these two lobby addresses: each within the other's limit. Always when
+    /// off; a player the lobby does not know has no limit.
+    pub fn may_meet(&self, a: u32, b: u32, now: Instant) -> bool {
+        if !self.on {
+            return true;
+        }
+        let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        match (said.get(&a), said.get(&b)) {
+            (Some((la, pa)), Some((lb, pb))) => la.allows(*pb, now) && lb.allows(*pa, now),
+            _ => true,
+        }
+    }
+
+    pub(crate) fn heard(&self, ip: u32, m: &MaxPing, ping: Option<u16>) {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner).insert(ip, (m.said, ping));
+    }
+
+    pub(crate) fn forget(&self, ip: u32) {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner).remove(&ip);
+    }
 }
 
 #[cfg(test)]
@@ -100,19 +149,27 @@ mod tests {
 
     const AT: usize = 4;
 
-    fn ping(limit: u16, search: u8, elapsed: u16) -> Vec<u8> {
+    fn ping(ms: u16, search: u8, elapsed: u16) -> Vec<u8> {
         let mut p = vec![0; AT];
         p.extend(b"ML\x01");
-        p.extend(limit.to_be_bytes());
+        p.extend(ms.to_be_bytes());
         p.push(search);
         p.extend(elapsed.to_be_bytes());
         p
     }
 
-    fn said(limit: u16, search: u8, elapsed: u16, now: Instant) -> MaxPing {
+    fn said(ms: u16, search: u8, elapsed: u16, now: Instant) -> MaxPing {
         let mut m = MaxPing::default();
-        assert!(m.heard(&ping(limit, search, elapsed), AT, now));
+        assert!(m.heard(&ping(ms, search, elapsed), AT, now));
         m
+    }
+
+    fn limits(players: &[(u32, &MaxPing, Option<u16>)]) -> Limits {
+        let l = Limits::new(true);
+        for (ip, m, ping) in players {
+            l.heard(*ip, m, *ping);
+        }
+        l
     }
 
     #[test]
@@ -122,26 +179,41 @@ mod tests {
         let mut other = ping(50, 1, 0);
         other[AT] = b'N';
         assert!(!m.heard(&other, AT, now), "another tail");
-        assert!(m.in_force(now).is_none());
+        assert!(m.said.in_force(now).is_none());
     }
 
     #[test]
     fn each_limit_counts_the_other_players_ping() {
         let now = Instant::now();
         let (strict, open) = (said(50, 1, 0, now), said(0, 1, 0, now));
-        assert!(meet((&strict, Some(120)), (&open, Some(40)), now), "the strict one's own ping does not count");
-        assert!(!meet((&strict, Some(20)), (&open, Some(80)), now), "the other's does");
-        assert!(meet((&strict, Some(20)), (&open, Some(50)), now), "50 is within 50");
-        assert!(meet((&strict, Some(20)), (&open, None), now), "an unknown ping");
+        let meet = |ps: Option<u16>, po: Option<u16>| limits(&[(1, &strict, ps), (2, &open, po)]).may_meet(1, 2, now);
+        assert!(meet(Some(120), Some(40)), "the strict one's own ping does not count");
+        assert!(!meet(Some(20), Some(80)), "the other's does");
+        assert!(meet(Some(20), Some(50)), "50 is within 50");
+        assert!(meet(Some(20), None), "an unknown ping");
+        assert!(limits(&[(1, &strict, Some(20))]).may_meet(1, 2, now), "a player the lobby does not know");
+        let off = Limits::new(false);
+        off.heard(1, &strict, Some(20));
+        off.heard(2, &open, Some(80));
+        assert!(off.may_meet(1, 2, now), "off");
+    }
+
+    #[test]
+    fn a_player_forgotten_has_no_limit() {
+        let now = Instant::now();
+        let (strict, open) = (said(50, 1, 0, now), said(0, 1, 0, now));
+        let l = limits(&[(1, &strict, Some(20)), (2, &open, Some(80))]);
+        l.forget(1);
+        assert!(l.may_meet(1, 2, now));
     }
 
     #[test]
     fn a_limit_holds_while_searching_for_five_minutes_of_the_search() {
         let now = Instant::now();
         let m = said(50, 1, 100, now);
-        assert_eq!(m.in_force(now), Some((50, LAPSE - Duration::from_secs(100))), "the search began before the lobby heard");
-        assert!(m.in_force(now + Duration::from_secs(200)).is_none());
-        assert!(said(50, 0, 0, now).in_force(now).is_none(), "not searching");
+        assert_eq!(m.said.in_force(now), Some((50, LAPSE - Duration::from_secs(100))), "begun before the lobby heard");
+        assert!(m.said.in_force(now + Duration::from_secs(200)).is_none());
+        assert!(said(50, 0, 0, now).said.in_force(now).is_none(), "not searching");
     }
 
     #[test]
@@ -150,9 +222,9 @@ mod tests {
         let mut m = said(50, 1, 0, now);
         let later = now + Duration::from_secs(280);
         assert!(m.heard(&ping(50, 1, 0), AT, later));
-        assert_eq!(m.in_force(later).map(|f| f.1), Some(Duration::from_secs(20)), "its elapsed is read once");
+        assert_eq!(m.said.in_force(later).map(|f| f.1), Some(Duration::from_secs(20)), "its elapsed is read once");
         assert!(m.heard(&ping(50, 2, 0), AT, later));
-        assert_eq!(m.in_force(later).map(|f| f.1), Some(LAPSE));
+        assert_eq!(m.said.in_force(later).map(|f| f.1), Some(LAPSE));
     }
 
     #[test]
