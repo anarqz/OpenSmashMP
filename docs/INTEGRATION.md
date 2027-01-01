@@ -1,12 +1,13 @@
 # How SmashMP's pieces fit together
 
-SmashMP is four projects that meet on this server:
+SmashMP is five projects that meet on this server:
 
 | Piece | Where | What it is |
 | --- | --- | --- |
-| The server | this repository (`rust/`) | the lobby and relay both games join, behind Infinity's sign-in |
-| PC game | InfinityMP's fork of OpenSmash-Ultimate | the recompiled game, installed and started by Infinity Launcher (`infinity.json`) |
-| PS5 game | anarqz's fork of SmashStation-Ultimate, branch `infinity` | geeohgeesus' PS5 port of OpenSmash, with an Infinity sign-in |
+| The server | this repository (`rust/`) | the lobby and relay the games join, behind Infinity's sign-in |
+| PC game | anarqz's fork of OpenSmash-Ultimate | the recompiled game, installed and started by Infinity Launcher (`infinity.json`) |
+| PS5 game | the same fork, `runtime/` with `__PROSPERO__`, `tools/ps5` | SmashStation's PS5 port on the PC's runtime, with an Infinity sign-in |
+| Switch patch | the same fork, `nx/` (draft), built with infinity-sdk `switch/` | the real game on a Switch, through the Infinity app |
 | HewDraw Remix | HDR-Development's releases | the gameplay overhaul, installed by the PC game's setup |
 
 ## HewDraw Remix
@@ -38,46 +39,39 @@ builds the package from the player's game in WSL and sends it to the PS5 over FT
 page (`infinity_page`, from infinity-sdk `parts/`) in the game's menu: a QR code for the phone, then Infinity's Discord
 sign-in.
 
-### Where SmashStation stands
+### Where SmashStation stands: done the MKWRecompMP way
 
-SmashStation is a snapshot of OpenSmash **v0.6.0**, with no shared git history. Against v0.6.0 it:
+SmashStation (geeohgeesus' port, a snapshot of OpenSmash v0.6.0) is now a platform of the PC fork, as MKWRecompMP's `ps5/`
+is. Its PS5-only files sit in the fork unchanged, its guarded edits were re-applied on top of upstream 0.6.8, and the PS5
+is built from the same runtime as the PC. So both are at simulation **5** and rollback-netcode **18**, and this server
+pairs a PC player with a PS5 player. The separate SmashStation fork is retired. The fork's `docs/PS5.md` has the
+details.
 
-- removes OpenSmash's PC launchers, tests and docs;
-- adds 190 PS5-only files, about 39,000 lines (`runtime/ps5`, `tools/ps5`, `sce_sys`, and PS5 libraries under
-  `third_party`);
-- changes 66 shared runtime files (about 5,400 lines added, 700 removed), mostly behind PS5 guards, with `gpu_vk.c`,
-  `host.c`, `hle_fs.c`, `gpu_menu.c`, `hle_skyline.c`, `linux/win32.c`, `kernel.c` and `net_relay.c` carrying most of it;
-- changes about 170 tools files (mods, stages, build), and adds PS5 tests under `tools/dev`.
+- **Sign-in:** the SDK's own account page (`infinity_page`, phone mode: a QR code, then Infinity's Discord sign-in), as
+  MKWRecompMP's, then the ticket from `POST /signin/v1/ticket`. **Settings → Online → Online network** picks OpenSmash,
+  Infinity or Offline.
+- **Install:** a setup app for Windows and Linux (`tools/ps5/installer`, Python built in), as MKWRecompMP's helper
+  installer. It downloads the prebuilt PS5 app (no game files in it), sends it over FTP with the player's own game
+  (`.xci`, `.nsp` or `.nsz`, update 13.0.5, `prod.keys`), and registers it with ShadowMountPlus. The console compiles
+  the game on first launch.
+- **PC against PS5:** the PS5 has no rollback. It says so to the games it plays with (RBW_OFF), the PC then plays that
+  match on the game's own netcode at once, and the PS5 fixes its clock in online matches as the PC does.
 
-Unlike MKWRecompMP, the console compiles each player's game on first launch, so it needs no PC helper installer.
+What only a console can prove: the PS5 app running, and a PC-against-PS5 match over the network.
 
-The `infinity` branch adds the Infinity network: the SDK in the PS5 launcher, the SDK's own account page (`infinity_page`,
-phone mode: a QR code, then Infinity's Discord sign-in), as MKWRecompMP's, the ticket from
-`POST /signin/v1/ticket`, and `SSBU_OFFICIAL_LOBBY` pointing at this server.
+## Switch
 
-### The gap: one simulation
+A real Switch speaks NEX over TLS and PIA peer to peer, not OpenSmash's netcode, so it can't play a PC or a PS5.
+Switch players meet Switch players only. This server gives them a door of their own:
 
-This server pairs only games that compute the same fights: the same build, simulation version, mods and code.
-SmashStation is at OpenSmash's simulation **1**, and the PC fork, now at upstream 0.6.7, is at **5**. So today PS5 players
-meet PS5 players, and PC players meet PC players.
+- `switch.rs` (`--switch-port`, `--switch-address`, `--switch-cert`, `--switch-key`) and the `/seat/v1` routes in
+  `signin.rs`, for the kit's `sign_in = "seat"`;
+- the room kinds `switch-arena`, `switch-quickplay` and `switch-room`, kept out of the listing's `rooms`.
 
-A separate fork can't close that gap. It closes when the PS5 is built from the same runtime as the PC, which is what
-MKWRecompMP does.
-
-### Recommendation
-
-1. **Now:** ship the PS5 from the SmashStation fork (`infinity` branch). PS5 players play each other on Infinity with the
-   same accounts and sign-in as PC players. The fork can become a submodule of this repository (say `clients/ps5`) once the
-   branch is pushed, to pin which PS5 build goes with which server.
-2. **Next, for cross-play:** bring the port into the PC fork as a platform of the same runtime, as MKWRecompMP's `ps5/` is.
-   - Add SmashStation's PS5-only files unchanged.
-   - Re-apply its guarded edits to the 66 runtime files on top of 0.6.7.
-   - Build the PS5 with the fork's `build_game`.
-
-   The PC build must come out unchanged, which the PC test suite checks. The PS5 side can be compile-checked here with the
-   payload SDK's clang, but only a console can prove it runs. Expect several days of work plus console testing, and
-   after that every upstream OpenSmash update reaches the PS5 as well.
-3. Then retire the separate fork, and take geeohgeesus' later PS5 fixes into the fork as patches.
+Infinity marks `opensmashmp` as "players on a Nintendo Switch only meet each other". The patch draft (`nx/`) builds with
+the kit. Its first console try crashed at boot: the kit starts its seat sign-in before the game has set up its network.
+The fix belongs in the kit (INFINITY-REVAMP). Until then, nothing of the Switch goes live: no patch entered, no
+`switch-*` kinds on the live server.
 
 ## Who does what
 
@@ -89,8 +83,9 @@ MKWRecompMP does.
 
 ## Order of a release
 
-1. Deploy this server with the games-of-different-simulations fix first. A new PC player must not be paired with one on
-   0.7.4.
-2. Release Infinity Launcher with the network choice. Its version is the game's `min_launcher`.
-3. Release the PC game (0.8.0) with `infinity.json`.
-4. Release the PS5 build from the SmashStation fork.
+1. Deploy this server first when a release needs a server change. A new player must not be paired with one whose
+   simulation differs.
+2. Release Infinity Launcher when the game needs a newer one. Its version is the game's `min_launcher`.
+3. Release the game: the PC zips with `infinity.json`, plus the PS5 app zip and the two PS5 setup apps in the same
+   release (the fork's `docs/PS5-SETUP.md`).
+4. Switch: after the kit's fix and a console try, deploy the Switch door, then enter the patch at Infinity.
