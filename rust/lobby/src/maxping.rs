@@ -136,7 +136,12 @@ impl MaxPing {
             self.heard_at = Some(now);
             match self.last {
                 // (the game goes on with it: the beginning the lobby gave it, or now for an arena's)
-                Some((id, began)) if id == search => Some(began.unwrap_or(now)),
+                Some((id, began)) if id == search => {
+                    if began.is_none() {
+                        self.lapsed = 0; // (its five minutes begin again: so may its wish)
+                    }
+                    Some(began.unwrap_or(now))
+                }
                 _ => {
                     // (a search the lobby never timed: its seconds; more than five minutes is run out all the same)
                     let since = Duration::from_secs(u64::from(elapsed)).min(LAPSE);
@@ -157,19 +162,26 @@ impl MaxPing {
         self.said.search != 0 && self.said.search == self.arena
     }
 
-    /// Whether to ask if the search the game says is a Battle Arena's: early in a search not known to be one.
+    /// Whether to ask if the search the game says is a Battle Arena's: early in a search not known to be one, and once
+    /// more before it is wished again (a wish in an arena would take its host out of it).
     pub fn asks_arena(&self, now: Instant) -> bool {
         let s = self.said.search;
-        s != 0 && s != self.arena && self.heard_at.is_some_and(|at| now.saturating_duration_since(at) < ARENA_ASK)
+        let early = self.heard_at.is_some_and(|at| now.saturating_duration_since(at) < ARENA_ASK);
+        s != 0 && s != self.arena && (early || self.wishes(now))
+    }
+
+    /// Whether the search's limit ran out and it was not wished again yet.
+    fn wishes(&self, now: Instant) -> bool {
+        let s = self.said;
+        s.ms != 0 && s.search != 0 && s.in_force(now).is_none() && self.lapsed != s.search
     }
 
     /// The end of the PONG answering a PING with a tail. `honoured`: the pairing asks [`Limits`] and the game is in no
     /// Battle Arena; else no limit is in force and no search is wished, as with a lobby that does not know of them.
     pub fn pong_tail(&mut self, honoured: bool, now: Instant) -> Vec<u8> {
-        let s = self.said;
-        let force = s.in_force(now).filter(|_| honoured);
-        if honoured && force.is_none() && s.ms != 0 && s.search != 0 && self.lapsed != s.search {
-            self.lapsed = s.search;
+        let force = self.said.in_force(now).filter(|_| honoured);
+        if honoured && self.wishes(now) {
+            self.lapsed = self.said.search;
             self.wish = self.wish % 255 + 1;
             self.wish_until = Some(now + WISH_FOR);
         }
@@ -415,6 +427,30 @@ mod tests {
         assert_eq!(m.said.applies(out), Some(50));
         assert!(m.heard(&ping(50, 1, 600), AT, out + Duration::from_secs(2)));
         assert_eq!(m.said.in_force(out + Duration::from_secs(2)), Some((50, LAPSE)));
+    }
+
+    /// A Quickplay's limit runs out and is wished; then an arena on that search, and a Quickplay going on with it: its
+    /// own five minutes, and its own wish when they run out.
+    #[test]
+    fn a_quickplay_after_an_arena_may_be_wished_again() {
+        let now = Instant::now();
+        let mut m = said(50, 1, 0, now);
+        assert_eq!(m.pong_tail(true, now + LAPSE)[..2], *b"MS");
+        assert!(m.in_arena(true));
+        let later = now + LAPSE + Duration::from_secs(10);
+        assert!(m.heard(&ping(50, 0, 0), AT, later));
+        assert!(m.heard(&ping(50, 1, 0), AT, later + Duration::from_secs(1)));
+        assert!(m.pong_tail(true, later + Duration::from_secs(1) + WISH_FOR).len() == PONG_TAIL);
+        assert_eq!(m.pong_tail(true, later + Duration::from_secs(1) + LAPSE)[..2], *b"MS");
+    }
+
+    /// Asked once more before a wish: the arena's room may have been missed early on.
+    #[test]
+    fn whether_it_is_an_arena_is_asked_again_before_a_wish() {
+        let now = Instant::now();
+        let m = said(50, 1, 0, now);
+        assert!(!m.asks_arena(now + ARENA_ASK));
+        assert!(m.asks_arena(now + LAPSE));
     }
 
     /// After a match in an arena the game says another search: asked again, an arena again; the last runs nothing out.

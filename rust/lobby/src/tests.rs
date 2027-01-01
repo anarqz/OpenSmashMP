@@ -927,6 +927,35 @@ fn an_arena_host_is_told_of_no_limit() {
     }
 }
 
+/// Asked whether a search is an arena's only early on and before a wish; an arena with no limit runs nothing out, and
+/// a Quickplay going on with its search is held to a limit set since, for five minutes.
+#[test]
+fn an_arena_is_asked_of_sparingly_and_its_search_runs_nothing_out() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut net = Net::with(|o| o.max_ping = true);
+    let host = net.player();
+    let (asked, counted) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (in_arena, count) = (asked.clone(), counted.clone());
+    net.lobby.set_arena(Box::new(move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+        in_arena.load(Ordering::Relaxed) == 1
+    }));
+    asked.store(1, Ordering::Relaxed);
+    net.send(&host, max_ping(&host, 20, 0, 1, 0));
+    assert_eq!(counted.load(Ordering::Relaxed), 1);
+    net.now += Duration::from_secs(20);
+    net.send(&host, max_ping(&host, 20, 0, 1, 20));
+    assert_eq!(counted.load(Ordering::Relaxed), 1, "not after 10 s");
+    asked.store(0, Ordering::Relaxed);
+    net.now += maxping::LAPSE;
+    net.send(&host, max_ping(&host, 20, 0, 0, 0));
+    net.send(&host, max_ping(&host, 20, 50, 0, 0));
+    net.now += Duration::from_secs(2);
+    net.send(&host, max_ping(&host, 20, 50, 1, 322));
+    let answer = net.all(&host, PONG).pop().expect("a PONG");
+    assert_eq!(answer[answer.len() - maxping::PONG_TAIL..], [b'M', b'L', 1, 0, 50, 1, 44], "50 ms, for 300 s");
+}
+
 /// A game that says no max ping (OpenSmash before 0.6.6, SmashStation) has none, but its ping counts for one that does.
 #[test]
 fn the_ping_of_a_game_without_a_limit_counts_too() {
