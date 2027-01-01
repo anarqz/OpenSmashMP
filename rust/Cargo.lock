@@ -778,7 +778,7 @@ dependencies = [
 [[package]]
 name = "infinity"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/infinity-sdk?rev=010776530639cff92054ad651bb4f305c12b19a4#010776530639cff92054ad651bb4f305c12b19a4"
+source = "git+https://github.com/InfinityMP/infinity-sdk?rev=93ffcdd3f3565b8a97a7d69e0b66f04ed58e6e3a#93ffcdd3f3565b8a97a7d69e0b66f04ed58e6e3a"
 dependencies = [
  "argon2",
  "base64",
