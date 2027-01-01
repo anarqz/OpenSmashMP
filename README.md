@@ -39,6 +39,19 @@ with this server here, not to them.
 The imported files are unmodified up to the commit "Add a README with credits". Everything after it is a change made in
 this repository, listed with its date in `git log`.
 
+## The games that play here
+
+- **PC:** SmashMP, InfinityMP's fork of OpenSmash-Ultimate. Infinity Launcher installs it, shows its settings and starts
+  it. Its **Online network** setting picks this server (Infinity, signed in with an Infinity account, every match
+  relayed) or OpenSmash's own servers.
+- **PS5:** SmashStation-Ultimate, a port of OpenSmash to the PS5, whose `infinity` branch adds the same network choice.
+  The sign-in is a QR code, and the ticket comes from `POST /signin/v1/ticket`, as on PC.
+- **HewDraw Remix:** both games play HDR's Quickplay on one lobby code here, `hdr`. HDR players meet HDR players only.
+
+Players meet only when their games compute the same fights: the same build, simulation version, mods (version 3) and
+lobby code. SmashStation is still on OpenSmash's simulation version 1 and SmashMP is on 5, so the PS5 and the PC play
+among themselves until SmashStation follows OpenSmash's newer simulation.
+
 ## The server (Rust)
 
 | Path | What it is |
