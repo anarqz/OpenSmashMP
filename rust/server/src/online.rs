@@ -164,6 +164,7 @@ impl Online {
             max_connections: STREAMS,
             no_common_data: Vec::new(),
             code_alphabet: ARENA_IDS.into(),
+            console_stations: None, // (PCs, all open on the lobby's virtual network)
         };
         let services = Services::new(players.clone(), results.clone());
         let limits = locked(&lobby).limits();

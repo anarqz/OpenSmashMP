@@ -69,9 +69,8 @@ fn config(s: &Settings, port: u16) -> Config {
         port,
         // (two servers at one address: each takes its port and the next)
         nat_check: vec![SocketAddrV4::new(s.bind, port), SocketAddrV4::new(s.bind, port + 2)],
-        // Consoles are told this address, a number. Not known yet, until a console says: the engine tells them its kind is
-        // 0 (NobodyPlaysLonelyNow's service.rs, GetRelaySignatureKey), where OpenPak's server says 1 is a name and 2 an
-        // IPv4 address (openpak/switch-nex@6e60a3d protocols/native_relay.go). The engine does not let it be set.
+        // Consoles are told this address, a number, as of kind 2, an IPv4 address, with the console stations below (1
+        // would be a name: openpak/switch-nex@6e60a3d protocols/native_relay.go; PCs are told 0).
         relay: Some(nex::relay::Config {
             listen: SocketAddrV4::new(s.bind, relay).into(),
             address: s.public,
@@ -82,6 +81,8 @@ fn config(s: &Settings, port: u16) -> Config {
         max_connections: STREAMS,
         no_common_data: Vec::new(),
         code_alphabet: ARENA_IDS.into(),
+        // Real consoles behind home routers, of a Pia 5.19 title: their stations, and the relay's address as an IPv4 one.
+        console_stations: Some(nex::ConsoleStations::pia_519()),
     }
 }
 
@@ -414,6 +415,8 @@ mod tests {
         assert_eq!(relay.game_server, 0x2338_0901);
         assert_eq!(config.nat_check, [at("127.0.0.1:39431"), at("127.0.0.1:39433")]);
         assert_eq!((config.address.as_str(), config.port), ("203.0.113.20", 39431));
+        let stations = config.console_stations.unwrap();
+        assert_eq!((stations.relay_address_type, stations.public_type), (2, 0x0B), "an IPv4 address; Pia 5.19's stations");
     }
 
     #[tokio::test(flavor = "multi_thread")]

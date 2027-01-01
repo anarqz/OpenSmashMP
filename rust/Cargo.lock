@@ -451,7 +451,7 @@ dependencies = [
 [[package]]
 name = "gateway"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=215125026171a67cfcc1b25395fc688a015a9063#215125026171a67cfcc1b25395fc688a015a9063"
+source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=c593bb68f4a63a6b68344d10e13851a2bf913f0e#c593bb68f4a63a6b68344d10e13851a2bf913f0e"
 dependencies = [
  "bytes",
  "crc32fast",
@@ -742,7 +742,7 @@ dependencies = [
 [[package]]
 name = "identity-token"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=215125026171a67cfcc1b25395fc688a015a9063#215125026171a67cfcc1b25395fc688a015a9063"
+source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=c593bb68f4a63a6b68344d10e13851a2bf913f0e#c593bb68f4a63a6b68344d10e13851a2bf913f0e"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -912,7 +912,7 @@ dependencies = [
 [[package]]
 name = "nex"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=215125026171a67cfcc1b25395fc688a015a9063#215125026171a67cfcc1b25395fc688a015a9063"
+source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=c593bb68f4a63a6b68344d10e13851a2bf913f0e#c593bb68f4a63a6b68344d10e13851a2bf913f0e"
 dependencies = [
  "base64",
  "gateway",
@@ -1098,7 +1098,7 @@ dependencies = [
 [[package]]
 name = "product"
 version = "0.1.1"
-source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=215125026171a67cfcc1b25395fc688a015a9063#215125026171a67cfcc1b25395fc688a015a9063"
+source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=c593bb68f4a63a6b68344d10e13851a2bf913f0e#c593bb68f4a63a6b68344d10e13851a2bf913f0e"
 
 [[package]]
 name = "quote"
@@ -1480,7 +1480,7 @@ dependencies = [
 [[package]]
 name = "ticket"
 version = "0.1.0"
-source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=215125026171a67cfcc1b25395fc688a015a9063#215125026171a67cfcc1b25395fc688a015a9063"
+source = "git+https://github.com/InfinityMP/NobodyPlaysLonelyNow?rev=c593bb68f4a63a6b68344d10e13851a2bf913f0e#c593bb68f4a63a6b68344d10e13851a2bf913f0e"
 dependencies = [
  "base64",
  "ed25519-dalek",

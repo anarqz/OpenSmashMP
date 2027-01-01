@@ -13,7 +13,7 @@ opensmashmp-lobby.workspace = true
 opensmashmp-rules.workspace = true
 tracing.workspace = true
 # NobodyPlaysLonelyNow's NEX server (AGPL-3.0-or-later with additional terms): the game's own Online mode
-nex = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "215125026171a67cfcc1b25395fc688a015a9063" }
+nex = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "c593bb68f4a63a6b68344d10e13851a2bf913f0e" }
 rusqlite = "0.32"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync", "io-util"] }
@@ -33,7 +33,7 @@ rustls-pki-types = { version = "1", features = ["std"] }
 [dev-dependencies]
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"] }
 # Passes for the tests
-identity-token = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "215125026171a67cfcc1b25395fc688a015a9063" }
+identity-token = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "c593bb68f4a63a6b68344d10e13851a2bf913f0e" }
 ed25519-dalek = "2"
 # A certificate for the tests of the Switch's door
 rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
