@@ -290,11 +290,13 @@ async fn run() -> Result<(), String> {
     tracing::info!(at = %server.at(), db = %s.db.display(), "lobby open (UDP), Online mode, results and status (TCP)");
     tracing::info!(mode = ?flood, "flooding: every caller's calls counted, 300 at once and 10 a second");
     let mut beside = tokio::task::JoinSet::new();
+    // (the seats of the players on a Switch, if the server has its door)
+    let mut seats = None;
     if let Some(at) = s.signin {
         let tcp = signin::listen(at).await.map_err(|e| format!("cannot listen for sign-ins on {at}: {e}"))?;
         let players = Arc::new(signin::Players::new(infinity.clone(), s.ticket_minutes * 60));
         tracing::info!(%at, audience = s.audience, identity = s.identity, "sign-in open (HTTP, this machine only): POST /signin/v1/ticket");
-        let mut door = None;
+        let (mut door, mut sight) = (None, None);
         if let Some(switch) = &switch {
             let seats = Arc::<seats::Seats>::default();
             let results = server.watch().1.results();
@@ -303,19 +305,20 @@ async fn run() -> Result<(), String> {
             let (endpoint, authority) = opened.told();
             tracing::info!(endpoint, "the Switch's door is open (TLS; UDP on this port and the four after it)");
             door = Some(signin::Door { seats, endpoint, authority });
+            sight = Some(opened.sight());
             beside.spawn(opened.run());
         }
-        let seats = door.as_ref().map(|d| d.seats.clone());
+        seats = door.as_ref().map(|d| d.seats.clone());
         let mut router = signin::router(players.clone(), secret, server.lobby(), door);
         if let Some(token) = s.portal_token.clone() {
             let fights = Arc::new(fights::Fights::default());
-            beside.spawn(fights.clone().keep(server.lobby(), server.watch().1));
-            router = router.merge(portal::router(token, server.lobby(), server.watch().1, fights));
+            beside.spawn(fights.clone().keep(server.lobby(), server.watch().1, sight.clone()));
+            router = router.merge(portal::router(token, server.lobby(), server.watch().1, fights, sight));
             tracing::info!(%at, "the Infinity portal's pages (its token only): GET /seat/v1/lobbies, \
                 /seat/v1/players/GAMERTAG, /seat/v1/fights");
         }
         beside.spawn(signin::serve(tcp, router));
-        beside.spawn(players.keep(server.lobby(), seats));
+        beside.spawn(players.keep(server.lobby(), seats.clone()));
     }
     if let (Some(beholder), Some(infinity)) = (&s.beholder, infinity.first().cloned()) {
         let listing = beholder::Settings {
@@ -326,7 +329,7 @@ async fn run() -> Result<(), String> {
         };
         tracing::info!(beholder, endpoint = s.endpoint, "listed every 30 s");
         let (status, online) = server.watch();
-        beside.spawn(listing.keep(infinity, status, online));
+        beside.spawn(listing.keep(infinity, status, online, seats));
     }
     tokio::select! {
         () = server.run() => {}

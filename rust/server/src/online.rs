@@ -55,6 +55,21 @@ pub fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A game server's rooms as the Infinity portal shows them, their players by account: [`Online::shown`], and the
+/// Switch's door's (`switch.rs`).
+pub fn shown(rooms: Vec<nex::rooms::Listed>, account: impl Fn(u64) -> Option<String>) -> Vec<Shown> {
+    rooms
+        .into_iter()
+        .map(|r| Shown {
+            kind: if r.made { "arena" } else { "quickplay" },
+            state: if r.started.is_some() { "playing" } else { "waiting" },
+            capacity: r.session.max_participants.into(),
+            players: r.players.iter().filter_map(|(pid, _)| account(*pid)).collect(),
+        })
+        .filter(|s| !s.players.is_empty())
+        .collect()
+}
+
 struct Here {
     pid: u64,
     account: String,
@@ -226,17 +241,7 @@ impl Online {
     /// The Online mode's arenas and matches as the Infinity portal shows them, their players by account (the caller
     /// puts the gamertags in). An arena someone opened is "arena", one a search opened "quickplay".
     pub fn shown(&self) -> Vec<Shown> {
-        let rooms = self.nex.service().rooms();
-        rooms
-            .into_iter()
-            .map(|r| Shown {
-                kind: if r.made { "arena" } else { "quickplay" },
-                state: if r.started.is_some() { "playing" } else { "waiting" },
-                capacity: r.session.max_participants.into(),
-                players: r.players.iter().filter_map(|(pid, _)| self.players.account(*pid)).collect(),
-            })
-            .filter(|s| !s.players.is_empty())
-            .collect()
+        shown(self.nex.service().rooms(), |pid| self.players.account(pid))
     }
 
     /// How many of the arenas in [`Online::shown`] a stranger can walk into, full or not: one the game's own search does not

@@ -91,6 +91,12 @@ impl Seats {
     pub fn accounts(&self, now: Instant) -> Vec<String> {
         locked(&self.0).iter().filter(|(_, s)| !s.over(now)).map(|(account, _)| account.clone()).collect()
     }
+
+    /// The gamertags of those who have a seat, by account.
+    pub fn names(&self, now: Instant) -> HashMap<String, String> {
+        let seats = locked(&self.0);
+        seats.iter().filter(|(_, s)| !s.over(now)).map(|(account, s)| (account.clone(), s.who.name.clone())).collect()
+    }
 }
 
 #[cfg(test)]
@@ -125,6 +131,7 @@ mod tests {
         let mut all = seats.accounts(now);
         all.sort();
         assert_eq!(all, ["ann", "bo"]);
+        assert_eq!(seats.names(now), HashMap::from([("ann".into(), "ANN".into()), ("bo".into(), "BO".into())]));
         assert!(!seats.leave(&new, &old_key) && seats.leave(&new, &new_key) && !seats.leave(&new, &new_key));
         assert!(seats.end("bo") && !seats.end("bo") && seats.accounts(now).is_empty());
     }

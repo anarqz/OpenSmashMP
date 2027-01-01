@@ -2,11 +2,11 @@
 //! What the list of servers says of this one, where players' launchers find it. The Infinity SDK signs it with the
 //! server's own key and sends it every 30 seconds, and when it changed.
 //!
-//! It says how many players are in the lobby, and beside that: `rooms` and `playing` (the lobby's and Online mode's
+//! It says how many players are in the lobby (and seated at the Switch's door), and beside that: `rooms` and `playing` (the lobby's and Online mode's
 //! together; `rooms` only those a stranger can walk into), `arenas` (all of them), `searching`, and `lobbyPort`, the UDP and TCP port the game plays on, at the server's host.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use infinity::server::{Info, MetaValue, Server};
 use opensmashmp_lobby::Status;
@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use tracing::warn;
 
 use crate::online::Online;
+use crate::seats::Seats;
 
 pub struct Settings {
     pub name: String,
@@ -39,15 +40,15 @@ struct Counts {
 }
 
 impl Counts {
-    /// What the lobby and the Online mode count.
-    fn of(s: Status, online: &Online) -> Counts {
+    /// What the lobby and the Online mode count; and the players on a Switch with a seat, who are in no lobby.
+    fn of(s: Status, online: &Online, on_switch: usize) -> Counts {
         let shown = online.shown();
         let arenas = shown.iter().filter(|r| r.kind == "arena").count();
         // (a Quickplay search of the Online mode waits alone in a room the search opened)
         let alone = shown.iter().filter(|r| r.kind == "quickplay" && r.state == "waiting" && r.players.len() == 1).count();
         let (_, online_playing) = online.playing();
         Counts {
-            players: s.online,
+            players: s.online + on_switch,
             rooms: s.public_rooms + online.open_arenas(),
             arenas,
             searching: s.searching + alone,
@@ -74,14 +75,21 @@ impl Settings {
         }
     }
 
-    /// Runs for good.
-    pub async fn keep(self, server: Arc<Server>, status: watch::Receiver<Status>, online: Arc<Online>) {
+    /// Runs for good. `seats`: those of the Switch's door, if the server has one.
+    pub async fn keep(
+        self,
+        server: Arc<Server>,
+        status: watch::Receiver<Status>,
+        online: Arc<Online>,
+        seats: Option<Arc<Seats>>,
+    ) {
         let mut every = tokio::time::interval(Duration::from_secs(1));
         let mut listed = true;
         loop {
             every.tick().await;
             let s = *status.borrow();
-            let taken = server.announce(self.info(Counts::of(s, &online))) == infinity::code::OK;
+            let on_switch = seats.as_ref().map_or(0, |seats| seats.accounts(Instant::now()).len());
+            let taken = server.announce(self.info(Counts::of(s, &online, on_switch))) == infinity::code::OK;
             if listed && !taken {
                 warn!("not listed: --name, --region or --endpoint is not one the list takes (a public https:// address)");
             }
@@ -120,10 +128,12 @@ mod tests {
         let lobby = Arc::new(Mutex::new(Lobby::new(Options::new(SECRET.to_vec()))));
         let online = Online::new(lobby.clone(), Arc::new(Mutex::new(Results::in_memory().unwrap()))).await.unwrap();
         let count = || {
-            let c = Counts::of(Status { rooms: 5, public_rooms: 2, ..Status::default() }, &online);
+            let c = Counts::of(Status { rooms: 5, public_rooms: 2, ..Status::default() }, &online, 0);
             (c.rooms, c.arenas)
         };
         assert_eq!(count(), (2, 0), "Local Wireless rooms");
+        let players = Counts::of(Status { online: 3, ..Status::default() }, &online, 2).players;
+        assert_eq!(players, 5, "and the players on a Switch with a seat");
         type Change = fn(&mut nex::MatchmakeSession);
         let arenas: [(&str, Change, usize); 8] = [
             ("smash", |_| {}, 3),

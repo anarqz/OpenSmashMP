@@ -13,6 +13,7 @@ use opensmashmp_rules::{fighter_name, Settled};
 use serde_json::{json, Value};
 
 use crate::online::{locked, Online};
+use crate::switch;
 
 /// Events kept, and given in one answer, at most.
 const KEPT: usize = 500;
@@ -42,8 +43,9 @@ struct Inner {
     next_fight: u64,
     events: VecDeque<Value>,
     open: Vec<Open>,
-    /// The Online mode's matches already told of: room id and when it started.
-    told: HashSet<(u32, u64)>,
+    /// The Online mode's matches already told of: kind (the Switch's door has rooms of its own), room id and when it
+    /// started.
+    told: HashSet<(&'static str, (u32, u64))>,
 }
 
 fn unix_ms() -> u64 {
@@ -88,8 +90,9 @@ impl Fights {
     }
 
     /// The games' reports settled a match. Its fight is the latest under way of both its players; if that one has more
-    /// than two players, nothing is told (only matches of two are settled, so far).
-    pub fn ended(&self, s: Settled, now: Instant) {
+    /// than two players, nothing is told (only matches of two are settled, so far). `on_switch`: its players came
+    /// through the Switch's door, which a fight nobody saw start goes by.
+    pub fn ended(&self, s: Settled, on_switch: bool, now: Instant) {
         // (a quitter the results never knew the gamertag of goes by the account id there: not told)
         if s.players.len() != 2 || s.players.iter().any(|p| p.name.is_empty() || p.name == p.account) {
             return;
@@ -113,7 +116,7 @@ impl Fights {
                     "room" => "room",
                     _ => "quickplay",
                 };
-                (inner.next_fight, kind)
+                (inner.next_fight, if on_switch { switch::kind(kind) } else { kind })
             }
         };
         let players: Vec<Value> = s
@@ -129,20 +132,21 @@ impl Fights {
         Self::push(&mut inner, event);
     }
 
-    /// The Online mode's matches under way now: those not told of yet are, with the gamertags `name` gives.
+    /// The Online mode's matches under way now (and the Switch's door's): those not told of yet are, with the gamertags
+    /// `name` gives.
     fn under_way(&self, going: Vec<((u32, u64), &'static str, Vec<String>)>, name: impl Fn(&str) -> Option<String>) {
         let now = Instant::now();
         let fresh: Vec<_> = {
             let mut inner = locked(&self.inner);
-            let listed: HashSet<(u32, u64)> = going.iter().map(|(k, _, _)| *k).collect();
+            let listed: HashSet<(&str, (u32, u64))> = going.iter().map(|(k, kind, _)| (*kind, *k)).collect();
             inner.told.retain(|k| listed.contains(k)); // (a room no longer under way is forgotten)
-            going.into_iter().filter(|(k, _, _)| !inner.told.contains(k)).collect()
+            going.into_iter().filter(|(k, kind, _)| !inner.told.contains(&(*kind, *k))).collect()
         };
         for (key, kind, accounts) in fresh {
             let players: Vec<(String, String)> =
                 accounts.into_iter().filter_map(|a| name(&a).map(|n| (a, n))).collect();
             if players.len() >= 2 {
-                locked(&self.inner).told.insert(key);
+                locked(&self.inner).told.insert((kind, key));
                 self.started(kind, players, now);
             }
         }
@@ -158,8 +162,8 @@ impl Fights {
         json!({"run": self.run, "next": next, "events": events})
     }
 
-    /// Looks at the lobby, the Online mode and the results for good.
-    pub async fn keep(self: Arc<Self>, lobby: Arc<Mutex<Lobby>>, online: Arc<Online>) {
+    /// Looks at the lobby, the Online mode (and the Switch's door's, if the server has one) and the results for good.
+    pub async fn keep(self: Arc<Self>, lobby: Arc<Mutex<Lobby>>, online: Arc<Online>, switch: Option<switch::Sight>) {
         let mut every = tokio::time::interval(EVERY);
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -171,18 +175,27 @@ impl Fights {
                 self.started("quickplay", vec![host, guest], now);
             }
             // the Online mode's (the lobby's lock is not held: the NEX server's is taken first)
-            let going = online.under_way();
-            let names: HashMap<String, String> = {
+            let mut going = online.under_way();
+            let mut names: HashMap<String, String> = {
                 let lobby = locked(&lobby);
                 let accounts: HashSet<&String> = going.iter().flat_map(|(_, _, a)| a).collect();
                 accounts.into_iter().filter_map(|a| lobby.name_of(a).map(|n| (a.clone(), n))).collect()
             };
+            // and the door's, whose players' gamertags are their seats'
+            let seated = switch.as_ref().map(switch::Sight::names).unwrap_or_default();
+            if let Some(door) = &switch {
+                for (key, kind, accounts) in door.under_way() {
+                    names.extend(accounts.iter().filter_map(|a| seated.get(a).map(|n| (a.clone(), n.clone()))));
+                    going.push((key, kind, accounts));
+                }
+            }
             self.under_way(going, |a| names.get(a).cloned());
             // the results
             let results = online.results();
             let settled = tokio::task::spawn_blocking(move || locked(&results).take_settled()).await.unwrap_or_default();
             for s in settled {
-                self.ended(s, Instant::now());
+                let on_switch = !seated.is_empty() && s.players.iter().all(|p| seated.contains_key(&p.account));
+                self.ended(s, on_switch, Instant::now());
             }
         }
     }
@@ -211,7 +224,7 @@ mod tests {
         f.started("quickplay", vec![who("Cy")], now); // (one player: nothing)
         let s = Settled { mode: "quickplay".into(), seconds: 143, players: vec![
             fought("Ann", 0, "mario", true, false), fought("Bee", 1, "fox", false, true)] };
-        f.ended(s, now);
+        f.ended(s, false, now);
         let v = f.page(None);
         assert_eq!(v["run"].as_str().unwrap().len(), 16);
         assert_eq!(v["next"], 2);
@@ -236,16 +249,41 @@ mod tests {
         f.started("arena", vec![who("Ann"), who("Bee"), who("Cy"), who("Dee")], now);
         let s = |a, b| Settled { mode: "arena".into(), seconds: 90, players: vec![
             fought(a, 0, "kirby", true, false), fought(b, 1, "ness", false, false)] };
-        f.ended(s("Ann", "Bee"), now);
+        f.ended(s("Ann", "Bee"), false, now);
         assert_eq!(f.page(None)["next"], 1, "no end for a fight of four");
-        f.ended(s("Eve", "Fay"), now);
+        f.ended(s("Eve", "Fay"), false, now);
         let e = f.page(Some(1));
         assert_eq!((e["events"][0]["fight"].as_u64(), e["events"][0]["kind"].as_str()), (Some(2), Some("arena")));
         // a player known only by the account id
         let mut nameless = s("Gil", "Hal");
         nameless.players[1].name = nameless.players[1].account.clone();
-        f.ended(nameless, now);
+        f.ended(nameless, false, now);
         assert_eq!(f.page(None)["next"], 2, "no account id ever");
+    }
+
+    #[test]
+    fn the_switchs_fights_are_of_its_own_kinds() {
+        let f = Fights::default();
+        let names = |a: &str| a.strip_prefix("acc-").map(String::from);
+        // a room of the door and one of the Online mode with the same id and start: two fights, each told once
+        let going = || {
+            vec![
+                ((7, 100), "arena", vec!["acc-Ann".to_string(), "acc-Bee".to_string()]),
+                ((7, 100), switch::kind("quickplay"), vec!["acc-Cy".to_string(), "acc-Dee".to_string()]),
+            ]
+        };
+        f.under_way(going(), names);
+        f.under_way(going(), names);
+        let v = f.page(None);
+        assert_eq!((v["next"].as_u64(), v["events"][1]["kind"].as_str()), (Some(2), Some("switch-quickplay")));
+        // its end is its fight's; one nobody saw start goes by its players
+        let s = |a, b, mode: &str| Settled { mode: mode.into(), seconds: 90, players: vec![
+            fought(a, 0, "kirby", true, false), fought(b, 1, "ness", false, false)] };
+        f.ended(s("Cy", "Dee", "quickplay"), true, Instant::now());
+        f.ended(s("Eve", "Fay", "arena"), true, Instant::now());
+        let e = f.page(Some(2));
+        assert_eq!((e["events"][0]["fight"].as_u64(), e["events"][0]["kind"].as_str()), (Some(2), Some("switch-quickplay")));
+        assert_eq!((e["events"][1]["fight"].as_u64(), e["events"][1]["kind"].as_str()), (Some(3), Some("switch-arena")));
     }
 
     #[test]

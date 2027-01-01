@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use nex::{Accounts, Config, Framing, Handed, Hosted};
-use opensmashmp_lobby::ticket;
+use opensmashmp_lobby::{ticket, Shown};
 use opensmashmp_rules::Results;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
@@ -176,9 +176,65 @@ impl Door {
         (self.endpoint.to_string(), self.authority.clone())
     }
 
+    /// What the Infinity portal sees of the door, as long as it is open.
+    pub fn sight(&self) -> Sight {
+        Sight { nex: self.nex.clone(), consoles: self.consoles.clone() }
+    }
+
     pub async fn run(self) {
         let Door { tcp, tls, nex, seen, consoles, .. } = self;
         tokio::join!(streams(tcp, tls, nex.clone()), sees(seen, consoles, nex));
+    }
+}
+
+/// The door as the Infinity portal sees it (`portal.rs`).
+#[derive(Clone)]
+pub struct Sight {
+    nex: Arc<Hosted>,
+    consoles: Consoles,
+}
+
+/// What [`Sight::seen`] gives: the door's arenas and matches (of the kinds [`kind`] gives), their players by account, and
+/// the gamertag of each player with a seat, by account.
+#[derive(Debug, Default)]
+pub struct Seen {
+    pub rooms: Vec<Shown>,
+    pub names: HashMap<String, String>,
+}
+
+/// The kind the portal shows a room or fight of the door as, for the lobby's kind: "switch-arena", "switch-room" or
+/// "switch-quickplay".
+pub fn kind(of: &str) -> &'static str {
+    match of {
+        "arena" => "switch-arena",
+        "room" => "switch-room",
+        _ => "switch-quickplay",
+    }
+}
+
+impl Sight {
+    pub fn seen(&self) -> Seen {
+        let rooms = crate::online::shown(self.nex.service().rooms(), |pid| Who::account(&self.consoles, pid));
+        let rooms = rooms.into_iter().map(|s| Shown { kind: kind(s.kind), ..s }).collect();
+        Seen { rooms, names: self.names() }
+    }
+
+    /// The gamertag of each player with a seat, by account.
+    pub fn names(&self) -> HashMap<String, String> {
+        self.consoles.0.seats.names(Instant::now())
+    }
+
+    /// The door's matches under way: started, with two or more players. (Its consoles talk to each other directly,
+    /// never through the relay, which is how the Online mode's [`crate::online::Online::under_way`] knows they did.)
+    /// Each: its room's id and when it started, its kind, and its players' accounts, in the room's order.
+    pub fn under_way(&self) -> Vec<((u32, u64), &'static str, Vec<String>)> {
+        let rooms = self.nex.service().rooms();
+        let started = rooms.into_iter().filter_map(|r| {
+            let at = r.started?;
+            let players: Vec<String> = r.players.iter().filter_map(|(pid, _)| Who::account(&self.consoles, *pid)).collect();
+            (players.len() >= 2).then_some(((r.session.id, at), kind(if r.made { "arena" } else { "quickplay" }), players))
+        });
+        started.collect()
     }
 }
 
