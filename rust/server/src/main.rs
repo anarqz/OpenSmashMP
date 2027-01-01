@@ -53,12 +53,17 @@ Signing in with an Infinity account (off without --signin-bind):
 
 Players on a Nintendo Switch, with the Infinity SDK's patch (off without --switch-port; needs --signin-bind, whose
 HTTPS front must also pass on /seat/v1/status and /seat/v1/sessions; the four go together):
-  --switch-port PORT         the TCP port their game's Online mode comes to, over TLS, and the first of five UDP ports
-                             (PORT to PORT+4: what its router does, and which port it plays on); 65531 at most
+  --switch-port PORT         the TCP port their game's Online mode comes to, over TLS, and the first of six UDP ports
+                             (PORT to PORT+4: what its router does, and which port it plays on; PORT+5: the relay, for
+                             consoles whose routers keep them apart); 65530 at most
   --switch-address IPV4      the public address consoles reach this computer at
   --switch-cert FILE         the certificate their game is shown (PEM): one, signed with its own key, for the name
                              opensmashmp.game. The patch trusts it as this server gives it
   --switch-key FILE          its key (PEM)
+  --switch-quickplay-check A what their game is answered before Quickplay: ours (default, as on a PC) or openpak
+                             (OpenPak's server's), to try if a console refuses Quickplay
+  --switch-probe A           what their game is answered when it says the kind of play it looks for: zero (default, as
+                             on a PC) or echo (that kind, as OpenPak's server does)
 
 Listing at a Beholder (off without --beholder; with --signin-bind, --endpoint and --audience are the same URL):
   --beholder URL             the Beholder (e.g. https://beholder.anarqz.dev)
@@ -99,6 +104,7 @@ struct Settings {
     switch_address: Option<std::net::Ipv4Addr>,
     switch_cert: Option<PathBuf>,
     switch_key: Option<PathBuf>,
+    switch_answers: services::Answers,
 }
 
 impl Settings {
@@ -106,6 +112,9 @@ impl Settings {
     fn switch(&self) -> Result<Option<switch::Settings>, String> {
         let all = (self.switch_port, self.switch_address, &self.switch_cert, &self.switch_key);
         let (port, public, certificate, key) = match all {
+            (None, None, None, None) if self.switch_answers != services::Answers::default() => {
+                return Err("--switch-quickplay-check and --switch-probe need --switch-port".into())
+            }
             (None, None, None, None) => return Ok(None),
             (Some(port), Some(public), Some(certificate), Some(key)) => (port, public, certificate.clone(), key.clone()),
             _ => return Err("--switch-port, --switch-address, --switch-cert and --switch-key go together".into()),
@@ -114,10 +123,10 @@ impl Settings {
             return Err("--switch-port needs --signin-bind: consoles take their seat on that listener".into());
         }
         let IpAddr::V4(bind) = self.bind else { return Err("--switch-port needs an IPv4 --bind".into()) };
-        if port == 0 || port > 65531 || (port..=port + 4).contains(&self.port) {
-            return Err("--switch-port: 1 to 65531, and --port is none of the five from it on".into());
+        if port == 0 || port > 65530 || (port..=port + 5).contains(&self.port) {
+            return Err("--switch-port: 1 to 65530, and --port is none of the six from it on".into());
         }
-        Ok(Some(switch::Settings { bind, port, public, certificate, key }))
+        Ok(Some(switch::Settings { bind, port, public, certificate, key, answers: self.switch_answers }))
     }
 }
 
@@ -192,6 +201,7 @@ fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> 
         switch_address: None,
         switch_cert: None,
         switch_key: None,
+        switch_answers: services::Answers::default(),
     };
     if let Ok(mode) = std::env::var("NEX_FLOOD") {
         s.lobby.flood = mode.parse().unwrap_or_default();
@@ -230,6 +240,8 @@ fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> 
             "--switch-address" => s.switch_address = Some(read(&name, &value)?),
             "--switch-cert" => s.switch_cert = Some(value.into()),
             "--switch-key" => s.switch_key = Some(value.into()),
+            "--switch-quickplay-check" => s.switch_answers.quickplay_check = read(&name, &value)?,
+            "--switch-probe" => s.switch_answers.probe = read(&name, &value)?,
             _ => return Err(format!("{name}: no such option (--help lists them)")),
         }
     }
@@ -303,7 +315,8 @@ async fn run() -> Result<(), String> {
             let opened = switch::Door::open(switch, secret.clone(), seats.clone(), results).await;
             let opened = opened.map_err(|e| format!("cannot open the Switch's door on port {}: {e}", switch.port))?;
             let (endpoint, authority) = opened.told();
-            tracing::info!(endpoint, "the Switch's door is open (TLS; UDP on this port and the four after it)");
+            let answers = switch.answers;
+            tracing::info!(endpoint, ?answers, "the Switch's door is open (TLS; UDP here and on the five after: the relay last)");
             door = Some(signin::Door { seats, endpoint, authority });
             sight = Some(opened.sight());
             beside.spawn(opened.run());
@@ -489,11 +502,26 @@ mod tests {
         assert!(given(&signin).ok().unwrap().switch().unwrap().is_none());
         let s = given(&[&signin[..], &door].concat()).ok().unwrap().switch().unwrap().unwrap();
         assert_eq!((s.port, s.public, s.bind), (39431, [203, 0, 113, 20].into(), [0, 0, 0, 0].into()));
+        assert_eq!(s.answers, services::Answers::default(), "as on a PC");
         assert!(given(&door).err().unwrap().contains("--signin-bind"));
         assert!(given(&[&signin[..], &door[..6]].concat()).err().unwrap().contains("go together"));
-        for (option, bad) in [("--switch-port", "39419"), ("--switch-port", "65532"), ("--switch-address", "host"), ("--bind", "::")] {
+        for (option, bad) in [
+            ("--switch-port", "39419"),
+            ("--switch-port", "39416"),
+            ("--switch-port", "65531"),
+            ("--switch-address", "host"),
+            ("--bind", "::"),
+            ("--switch-quickplay-check", "pc"),
+            ("--switch-probe", "2"),
+        ] {
             assert!(given(&[&signin[..], &door, &[option, bad]].concat()).is_err(), "{option} {bad}");
         }
+        assert!(given(&[&signin[..], &door, &["--switch-port", "65530"]].concat()).is_ok());
+        let theirs = ["--switch-quickplay-check", "openpak", "--switch-probe", "echo"];
+        let s = given(&[&signin[..], &door, &theirs].concat()).ok().unwrap().switch().unwrap().unwrap();
+        use services::{Answers, Probe, QuickplayCheck};
+        assert_eq!(s.answers, Answers { quickplay_check: QuickplayCheck::OpenPak, probe: Probe::Echo });
+        assert!(given(&[&signin[..], &theirs[..2]].concat()).err().unwrap().contains("--switch-port"), "no door to answer");
         std::fs::remove_file(file).unwrap();
     }
 

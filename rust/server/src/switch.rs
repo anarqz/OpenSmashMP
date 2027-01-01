@@ -5,7 +5,8 @@
 //! Such a game is in no lobby. It reaches the game server over TLS, in a WebSocket, at this door's TCP port, and signs
 //! in there with the lobby ticket its seat gave it ([`crate::seats`]). It asks what its router does on the four UDP
 //! ports from that number on, and the fifth sees which port it plays on: the packets that keep its router's port open
-//! come there, and the game never says the port itself. Then the consoles talk to each other directly.
+//! come there, and the game never says the port itself. Then the consoles talk to each other directly, or through the
+//! relay on the sixth port when their routers keep them apart.
 //!
 //! The door has a game server of its own: its players never meet those of the lobby, who play through the lobby's
 //! network and with a netcode the console's game has not.
@@ -30,7 +31,7 @@ use tracing::{debug, error, info, warn};
 use crate::net::Hosts;
 use crate::online::{locked, ACCESS_KEY, ARENA_IDS};
 use crate::seats::Seats;
-use crate::services::{Services, Who};
+use crate::services::{Answers, Services, Who};
 
 /// Consoles at most, each with a stream to sign in and one to play.
 const STREAMS: usize = 2048;
@@ -38,18 +39,50 @@ const STREAMS: usize = 2048;
 const PATIENCE: Duration = Duration::from_secs(10);
 /// The UDP port, counted from the door's, that sees where a game plays.
 const SEEN_STEP: u16 = 4;
+/// The UDP port, counted from the door's, of the relay.
+const RELAY_STEP: u16 = 5;
+/// The game's server id, which its relayed packets carry.
+const GAME_SERVER: u32 = 0x2338_0901;
 /// What every packet between two games starts with, and those that keep a router's port open.
 const PIA: [u8; 4] = [0x32, 0xab, 0x98, 0x64];
 
 pub struct Settings {
     pub bind: Ipv4Addr,
-    /// The TCP port, and the first of five UDP ports.
+    /// The TCP port, and the first of six UDP ports.
     pub port: u16,
     /// The address consoles reach this computer at.
     pub public: Ipv4Addr,
     /// The certificate the game is shown, which is its own authority, and its key (PEM).
     pub certificate: PathBuf,
     pub key: PathBuf,
+    /// The answers that may differ from the PC's.
+    pub answers: Answers,
+}
+
+/// The door's game server, at `port`: it answers the NAT check on that port and the three after it, and relays on the
+/// sixth.
+fn config(s: &Settings, port: u16) -> Config {
+    let relay = port + RELAY_STEP;
+    Config {
+        access_key: ACCESS_KEY.into(),
+        address: s.public.to_string(),
+        port,
+        // (two servers at one address: each takes its port and the next)
+        nat_check: vec![SocketAddrV4::new(s.bind, port), SocketAddrV4::new(s.bind, port + 2)],
+        // Consoles are told this address, a number. Not known yet, until a console says: the engine tells them its kind is
+        // 0 (NobodyPlaysLonelyNow's service.rs, GetRelaySignatureKey), where OpenPak's server says 1 is a name and 2 an
+        // IPv4 address (openpak/switch-nex@6e60a3d protocols/native_relay.go). The engine does not let it be set.
+        relay: Some(nex::relay::Config {
+            listen: SocketAddrV4::new(s.bind, relay).into(),
+            address: s.public,
+            port: relay,
+            game_server: GAME_SERVER,
+        }),
+        public_ip: None,
+        max_connections: STREAMS,
+        no_common_data: Vec::new(),
+        code_alphabet: ARENA_IDS.into(),
+    }
 }
 
 struct Here {
@@ -146,28 +179,19 @@ fn shown(certificate: &Path, key: &Path) -> io::Result<(TlsAcceptor, String)> {
 }
 
 impl Door {
-    /// Port 0: any five that are free (tests).
+    /// Port 0: any six that are free (tests).
     pub async fn open(s: &Settings, secret: Vec<u8>, seats: Arc<Seats>, results: Arc<Mutex<Results>>) -> io::Result<Door> {
         let (tls, authority) = shown(&s.certificate, &s.key)?;
         let tcp = TcpListener::bind((s.bind, s.port)).await?;
         let port = tcp.local_addr()?.port();
-        let too_high = || io::Error::new(io::ErrorKind::InvalidInput, "the Switch's port: 65531 at most, four more follow it");
-        let seen = UdpSocket::bind((s.bind, port.checked_add(SEEN_STEP).ok_or_else(too_high)?)).await?;
+        if port.checked_add(RELAY_STEP).is_none() {
+            let why = "the Switch's port: 65530 at most, five more follow it";
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        let seen = UdpSocket::bind((s.bind, port + SEEN_STEP)).await?;
         let consoles = Consoles(Arc::new(Inner { secret, seats, results: results.clone(), here: Mutex::default() }));
-        let config = Config {
-            access_key: ACCESS_KEY.into(),
-            address: s.public.to_string(),
-            port,
-            // (two servers at one address: each takes its port and the next)
-            nat_check: vec![SocketAddrV4::new(s.bind, port), SocketAddrV4::new(s.bind, port + 2)],
-            relay: None,
-            public_ip: None,
-            max_connections: STREAMS,
-            no_common_data: Vec::new(),
-            code_alphabet: ARENA_IDS.into(),
-        };
-        let services = Services::new(Arc::new(consoles.clone()), results);
-        let nex = Arc::new(Hosted::new(&config, consoles.clone(), Some(Box::new(services))).await?);
+        let services = Services::new(Arc::new(consoles.clone()), results).answering(s.answers);
+        let nex = Arc::new(Hosted::new(&config(s, port), consoles.clone(), Some(Box::new(services))).await?);
         Ok(Door { tcp, tls, nex, seen, consoles, endpoint: SocketAddrV4::new(s.public, port), authority })
     }
 
@@ -224,8 +248,8 @@ impl Sight {
         self.consoles.0.seats.names(Instant::now())
     }
 
-    /// The door's matches under way: started, with two or more players. (Its consoles talk to each other directly,
-    /// never through the relay, which is how the Online mode's [`crate::online::Online::under_way`] knows they did.)
+    /// The door's matches under way: started, with two or more players. (Known by their rooms, whether the consoles talk
+    /// directly or through the door's relay; the Online mode's [`crate::online::Online::under_way`] goes by its relay.)
     /// Each: its room's id and when it started, its kind, and its players' accounts, in the room's order.
     pub fn under_way(&self) -> Vec<((u32, u64), &'static str, Vec<String>)> {
         let rooms = self.nex.service().rooms();
@@ -364,15 +388,32 @@ mod tests {
         let (certificate, key_file) = (dir.join("switch.pem"), dir.join("switch.key"));
         std::fs::write(&certificate, made.self_signed(&key).unwrap().pem()).unwrap();
         std::fs::write(&key_file, key.serialize_pem()).unwrap();
-        let s = Settings { bind: Ipv4Addr::LOCALHOST, port: 0, public: [203, 0, 113, 20].into(), certificate, key: key_file };
+        let s = settings(0, certificate, key_file);
         let results = Arc::new(Mutex::new(Results::in_memory().unwrap()));
-        // (the port is any free one for TCP: the five for UDP from it on may not all be)
+        // (the port is any free one for TCP: the six for UDP from it on may not all be)
         for _ in 0..20 {
             if let Ok(door) = Door::open(&s, SECRET.to_vec(), Arc::default(), results.clone()).await {
                 return (door, dir);
             }
         }
-        panic!("no five free ports");
+        panic!("no six free ports");
+    }
+
+    fn settings(port: u16, certificate: PathBuf, key: PathBuf) -> Settings {
+        let public = [203, 0, 113, 20].into();
+        Settings { bind: Ipv4Addr::LOCALHOST, port, public, certificate, key, answers: Answers::default() }
+    }
+
+    #[test]
+    fn the_door_relays_on_its_sixth_port() {
+        let config = config(&settings(39431, "c.pem".into(), "c.key".into()), 39431);
+        let relay = config.relay.unwrap();
+        let at = |a: &str| a.parse::<SocketAddrV4>().unwrap();
+        assert_eq!((relay.listen, relay.port), (at("127.0.0.1:39436").into(), 39436));
+        assert_eq!(relay.address, Ipv4Addr::new(203, 0, 113, 20), "the public address, a number");
+        assert_eq!(relay.game_server, 0x2338_0901);
+        assert_eq!(config.nat_check, [at("127.0.0.1:39431"), at("127.0.0.1:39433")]);
+        assert_eq!((config.address.as_str(), config.port), ("203.0.113.20", 39431));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -383,6 +424,7 @@ mod tests {
         let port = door.endpoint.port();
         assert_eq!(endpoint, format!("203.0.113.20:{port}"));
         let (consoles, service) = (door.consoles.clone(), door.nex.service());
+        assert!(UdpSocket::bind((Ipv4Addr::LOCALHOST, port + RELAY_STEP)).await.is_err(), "the relay listens");
         tokio::spawn(door.run());
 
         // The game server, over TLS and in a WebSocket: a game's first packet (SYN, to the sign-in stream) is answered.

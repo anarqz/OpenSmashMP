@@ -42,9 +42,61 @@ impl Who for Players {
     }
 }
 
+/// Two answers OpenPak's server for the Switch gives otherwise (openpak/switch-nex@6e60a3d), which the game is said to take
+/// there too. The Switch's door may give theirs ([`crate::switch::Settings`]): a console that refuses Quickplay can then be
+/// tried again without a rebuild. The default is this server's own, the PC's always.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Answers {
+    pub quickplay_check: QuickplayCheck,
+    pub probe: Probe,
+}
+
+/// Utility 10, asked before Quickplay.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QuickplayCheck {
+    /// `{u16 0, u32 MAX}`, as the game accepted it on a PC.
+    #[default]
+    Ours,
+    /// `{bool false, u32 0}` (openpak/switch-nex@6e60a3d protocols/utility.go: false lets the game play online).
+    OpenPak,
+}
+
+/// MatchmakeExtension 58, asked with the kind of play before the game looks for players.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Probe {
+    /// 0.
+    #[default]
+    Zero,
+    /// The kind asked, or 2 when it is none or 0 (openpak/switch-nex@6e60a3d protocols/matchmaking_codes.go).
+    Echo,
+}
+
+impl std::str::FromStr for QuickplayCheck {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, ()> {
+        match s {
+            "ours" => Ok(QuickplayCheck::Ours),
+            "openpak" => Ok(QuickplayCheck::OpenPak),
+            _ => Err(()),
+        }
+    }
+}
+
+impl std::str::FromStr for Probe {
+    type Err = ();
+    fn from_str(s: &str) -> Result<Self, ()> {
+        match s {
+            "zero" => Ok(Probe::Zero),
+            "echo" => Ok(Probe::Echo),
+            _ => Err(()),
+        }
+    }
+}
+
 pub struct Services {
     players: Arc<dyn Who>,
     results: Arc<Mutex<Results>>,
+    answers: Answers,
 }
 
 fn written(write: impl FnOnce(&mut Writer)) -> Outcome {
@@ -55,7 +107,11 @@ fn written(write: impl FnOnce(&mut Writer)) -> Outcome {
 
 impl Services {
     pub fn new(players: Arc<dyn Who>, results: Arc<Mutex<Results>>) -> Self {
-        Services { players, results }
+        Services { players, results, answers: Answers::default() }
+    }
+
+    pub fn answering(self, answers: Answers) -> Self {
+        Services { answers, ..self }
     }
 
     /// Something of the results for the account that calls. The calls come on the threads that carry the matches, which
@@ -123,12 +179,24 @@ impl Extension for Services {
     fn call(&self, cx: &Context, protocol: u16, method: u32, body: &[u8]) -> Option<Outcome> {
         Some(match (protocol, method) {
             // Asked with the kind of play (1 Quickplay, 7 arenas) before it looks for players; 0 lets it go on.
-            (MATCHMAKE_EXTENSION, 58) => written(|w| w.u32(0)),
+            (MATCHMAKE_EXTENSION, 58) => match self.answers.probe {
+                Probe::Zero => written(|w| w.u32(0)),
+                Probe::Echo => {
+                    let asked = Reader::new(body).u32().ok().filter(|&kind| kind != 0);
+                    written(|w| w.u32(asked.unwrap_or(2)))
+                }
+            },
             (UTILITY, 9) => written(|w| w.structure(0, |w| w.bytes(&[0; 12]))),
             (UTILITY, 10) => written(|w| {
-                w.structure(0, |w| {
-                    w.u16(0);
-                    w.u32(u32::MAX);
+                w.structure(0, |w| match self.answers.quickplay_check {
+                    QuickplayCheck::Ours => {
+                        w.u16(0);
+                        w.u32(u32::MAX);
+                    }
+                    QuickplayCheck::OpenPak => {
+                        w.bool(false);
+                        w.u32(0);
+                    }
                 })
             }),
             (UTILITY, 11) => written(|w| w.u32(0)),       // GetGameEvents: none
@@ -137,6 +205,14 @@ impl Extension for Services {
             (DATA_STORE, 21) => written(|w| w.u64(cx.pid)),
             (DATA_STORE, 38) => self.conduct(cx, body),
             (DATA_STORE, 60 | 61) => written(|w| w.u32(0)),
+            // Shared Content, browsed: none, and a total of none. (openpak/switch-nex@6e60a3d
+            // protocols/smash_datastore.go, emptySmashBrowse: the list in a structure, then the total, a u16, in another.)
+            (DATA_STORE, 66) => written(|w| {
+                w.structure(0, |w| w.u32(0));
+                w.structure(0, |w| w.u16(0));
+            }),
+            // Spectating, or Shared Content: an empty list (openpak/switch-nex@6e60a3d protocols/datastore.go).
+            (DATA_STORE, 80) => written(|w| w.u32(0)),
             (DATA_STORE, 82) => self.keep_power(cx, body),
             (DATA_STORE, 84) => self.powers(cx),
             (DATA_STORE, 95) => written(|w| w.structure(0, |w| w.bool(false))),
@@ -185,6 +261,41 @@ mod tests {
         assert_eq!(s.call(&cx, 115, 8, &[]), Some(Outcome::Error(NO_OBJECT)));
         assert_eq!(s.call(&cx, 115, 82, &hex("000100000007")), Some(Outcome::Error(Error::INVALID_ARGUMENT)));
         assert_eq!(s.call(&cx, 201, 1, &[]), None);
+    }
+
+    /// What the Switch's door may answer otherwise, and what both doors answer the same.
+    #[test]
+    fn the_switchs_answers_and_the_pcs() {
+        let answering = |answers| {
+            let players = Arc::<Players>::default();
+            let _stream = players.enter(2, 1_000_001, "ann");
+            let s = Services::new(players, Arc::new(Mutex::new(Results::in_memory().unwrap()))).answering(answers);
+            let cx = Context { pid: 1_000_001, room: None };
+            move |protocol, method, body: &str| match s.call(&cx, protocol, method, &hex(body)) {
+                Some(Outcome::Reply(answer)) => answer.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                other => format!("{other:?}"),
+            }
+        };
+        let check = "0015000000000c000000000000000000000000000000ffffffff";
+        let pc = answering(Answers::default());
+        let door = answering(Answers { quickplay_check: QuickplayCheck::OpenPak, probe: Probe::Echo });
+        for (protocol, method, body, as_the_pc, as_openpak) in [
+            (109, 58, "07000000", "00000000", "07000000"),
+            (109, 58, "01000000", "00000000", "01000000"),
+            (109, 58, "00000000", "00000000", "02000000"),
+            (109, 58, "", "00000000", "02000000"),
+            (110, 10, check, "00060000000000ffffffff", "00050000000000000000"),
+            // (the same on both)
+            (115, 66, "", "00040000000000000000020000000000", "00040000000000000000020000000000"),
+            (115, 80, "", "00000000", "00000000"),
+        ] {
+            let both = (pc(protocol, method, body), door(protocol, method, body));
+            assert_eq!(both, (as_the_pc.into(), as_openpak.into()), "{protocol}/{method} {body}");
+        }
+        assert_eq!((pc(115, 50, ""), door(115, 50, "")), ("None".into(), "None".into()), "not answered yet");
+        let checks = ("ours".parse(), "openpak".parse(), "OpenPak".parse::<QuickplayCheck>());
+        assert_eq!(checks, (Ok(QuickplayCheck::Ours), Ok(QuickplayCheck::OpenPak), Err(())));
+        assert_eq!(("zero".parse(), "echo".parse(), "2".parse::<Probe>()), (Ok(Probe::Zero), Ok(Probe::Echo), Err(())));
     }
 
     #[test]

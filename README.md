@@ -161,16 +161,21 @@ pass, and the game signs in to the Online mode with the lobby ticket the seat gi
 
 - The HTTPS front must pass on `GET /seat/v1/status`, `POST /seat/v1/sessions` and `GET`/`DELETE /seat/v1/sessions/ID`
   to the sign-in listener, at the address the server is listed by. `signin.rs` says what they answer.
-- Open TCP `PORT` (TLS) and UDP `PORT` to `PORT+4` to the internet.
+- Open TCP `PORT` (TLS) and UDP `PORT` to `PORT+5` to the internet: `PORT` to `PORT+3` answer what a console's router
+  does, `PORT+4` sees which port it plays on, and `PORT+5` is the relay, which consoles are told is at
+  `--switch-address`. `PORT` is 65530 at most.
+- If a console refuses Quickplay, `--switch-quickplay-check openpak` and `--switch-probe echo` answer two of its
+  questions as OpenPak's server for the Switch does, each said to work there; the default is what the PC's game is
+  answered. Try them one at a time, with a restart, not a rebuild.
 - The game trusts the one certificate the server gives it, under the name `opensmashmp.game`. Every server makes its own:
 
       openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -keyout switch.key -out switch.pem -subj "/CN=OpenSmashMP" \
         -addext "subjectAltName=DNS:opensmashmp.game" -addext "basicConstraints=critical,CA:TRUE"
 
 Players on a Switch meet each other only, in Quickplay and Battle Arenas of their own: the door has a game server of its
-own. Their consoles talk to each other directly, so two behind one router can't play each other, and nothing is passed on
-for those whose routers don't let them connect. They are not counted in the list of servers or on the portal's pages yet,
-and no match of theirs earns mastery points.
+own. Their consoles talk to each other directly, so two behind one router can't play each other; those whose routers
+don't let them connect go through the relay on `PORT+5` (not yet tried either). They are not counted in the list of
+servers or on the portal's pages yet, and no match of theirs earns mastery points.
 ### What the Infinity portal reads
 
 With `--portal-token-file FILE` (and `--signin-bind`), the sign-in listener also answers the Infinity portal, which
