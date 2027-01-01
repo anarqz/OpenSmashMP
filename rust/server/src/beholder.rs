@@ -30,7 +30,8 @@ struct Counts {
     /// Rooms a stranger can walk into, from the moment they open (one player waiting is enough; a full one counts too):
     /// the Local Wireless rooms played online and the arenas, but none of a lobby code of its own, no room whose host lets
     /// nobody in, and no arena with a password, for friends only or that the game's search hides as closed or by a codeword.
-    /// The public alert that a lobby opened reads this.
+    /// The public alert that a lobby opened reads this: never a room of the Switch's door, which no player on a PC or
+    /// PS5 can walk into.
     rooms: usize,
     /// All the Battle Arenas, those too.
     arenas: usize,
@@ -132,8 +133,9 @@ mod tests {
             (c.rooms, c.arenas)
         };
         assert_eq!(count(), (2, 0), "Local Wireless rooms");
-        let players = Counts::of(Status { online: 3, ..Status::default() }, &online, 2).players;
-        assert_eq!(players, 5, "and the players on a Switch with a seat");
+        let with_switch = Counts::of(Status { online: 3, public_rooms: 2, ..Status::default() }, &online, 2);
+        assert_eq!(with_switch.players, 5, "and the players on a Switch with a seat");
+        assert_eq!((with_switch.rooms, with_switch.arenas), (2, 0), "no room of the Switch's door: its players are not in them");
         type Change = fn(&mut nex::MatchmakeSession);
         let arenas: [(&str, Change, usize); 8] = [
             ("smash", |_| {}, 3),
@@ -161,5 +163,6 @@ mod tests {
         assert_eq!((i.players, i.max), (3, 1000));
         let text = serde_json::to_string(&i.details).unwrap();
         assert!(text.contains("\"lobbyPort\":39421") && text.len() <= infinity::listing::DATA, "{text}");
+        assert!(!text.contains("switch"), "the rooms are the lobby's and the Online mode's only: {text}");
     }
 }
