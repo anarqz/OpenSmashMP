@@ -50,7 +50,8 @@ this repository, listed with its date in `git log`.
 
 Players meet only when their games compute the same fights: the same build, simulation version, mods (version 3) and
 lobby code. SmashStation is still on OpenSmash's simulation version 1 and SmashMP is on 5, so the PS5 and the PC play
-among themselves until SmashStation follows OpenSmash's newer simulation.
+among themselves until SmashStation follows OpenSmash's newer simulation. How the pieces fit, and the way to cross-play:
+[docs/INTEGRATION.md](docs/INTEGRATION.md).
 
 ## The server (Rust)
 
