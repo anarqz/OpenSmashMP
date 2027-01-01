@@ -141,10 +141,12 @@ Only the portal gets an answer: a request must carry the official seats' stats t
 `CF-Connecting-IP`, which the HTTPS front sets on every request but the portal's. Anything else gets 404.
 
 - `GET /seat/v1/lobbies`: what is being played, by gamertag. `{"at", "players": {"online", "inLobbies",
-  "searching"}, "lobbies": [{"kind", "state", "capacity", "players": [{"name", "players": 1}]}], "idle": [{"name",
-  "searching"}]}`, with 60 lobbies and 32 players each at most. `kind` is `arena` (one a player opened in Battle
-  Arenas), `quickplay` (a Quickplay match) or `room` (a Local Wireless room played online); `state` is `waiting` (it
-  takes players) or `playing`.
+  "searching"}, "lobbies": [{"kind", "state", "capacity", "players": [{"name", "players": 1, "platform"}]}], "idle":
+  [{"name", "searching", "platform"}]}`, with 60 lobbies and 32 players each at most. `kind` is `arena` (one a player
+  opened in Battle Arenas), `quickplay` (a Quickplay match) or `room` (a Local Wireless room played online); `state` is
+  `waiting` (it takes players) or `playing`. `platform` is what the player plays on (1 a PC, 2 a Switch, 3 a
+  PlayStation 5), as their sign-in says; it is left out when not known. It is the game's own claim, unchecked: for an
+  icon, never for a rule.
 - `GET /seat/v1/players/GAMERTAG`: a player's card. `{"at", "name", "points", "games", "wins", "place", "of",
   "fighters": [{"fighter", "fighterName", "points", "games", "wins", "place", "of"}]}`: their mastery points, games and wins in all
   and with each fighter, the best first, and their place among the players with points (in all, and with that

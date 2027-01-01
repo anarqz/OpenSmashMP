@@ -216,9 +216,9 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// The lobby ticket of a signed-in player, as the lobby reads it.
-fn ticket_for(secret: &[u8], account: &str, name: &str, now: u64, secs: u64) -> Option<(String, u64)> {
-    let expires = now + secs;
-    let signed = ticket::sign(secret, &format!("{account}|{name}|{expires}|{now}"));
+fn ticket_for(secret: &[u8], who: &infinity::token::Player, now: u64, secs: u64) -> Option<(String, u64)> {
+    let (account, name, expires) = (who.id.as_str(), who.name.as_str(), now + secs);
+    let signed = ticket::sign(secret, &format!("{account}|{name}|{expires}|{now}|{}", who.platform));
     let read = ticket::check(secret, Some(signed.as_bytes()), now).ok()?;
     (read.account == account && read.name == name).then_some((signed, expires))
 }
@@ -251,7 +251,7 @@ async fn ticket(shared: &Shared, ip: IpAddr, headers: &HeaderMap) -> Result<Valu
         return Err(Refused(StatusCode::TOO_MANY_REQUESTS, "too many requests"));
     }
     shared.counted(Caller::Player { account, name: &who.name, from: ip }, now)?;
-    let (signed, expires) = ticket_for(&shared.secret, account, &who.name, unix(), players.ticket_secs)
+    let (signed, expires) = ticket_for(&shared.secret, &who, unix(), players.ticket_secs)
         .ok_or(Refused(StatusCode::FORBIDDEN, "this account cannot play here"))?;
     players.entered(pass, account, expires);
     if let Some(lobby) = &shared.lobby {
@@ -406,6 +406,13 @@ mod tests {
             assert_eq!(ticket(&h.s, IP, &asking(&token)).await.err().unwrap().0, why, "{token}");
         }
         assert_eq!(ticket(&h.s, IP, &HeaderMap::new()).await.err().unwrap().0, StatusCode::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn a_ticket_keeps_the_platform() {
+        let ann = infinity::token::Player { id: UID.into(), name: "Ann".into(), since: 0, until: 0, platform: 3 };
+        let (t, _) = ticket_for(SECRET, &ann, unix(), 600).unwrap();
+        assert_eq!(ticket::check(SECRET, Some(t.as_bytes()), unix()).unwrap().platform, 3);
     }
 
     /// Infinity signs as either, by the address it was asked at: released launchers use both.

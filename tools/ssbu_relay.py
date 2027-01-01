@@ -128,7 +128,7 @@ Python 3.8+, standard library only."""
 #
 # Lobby tickets (--ticket-secret-file): who a player is, signed by whoever runs the accounts and checked here with
 # the secret they share, with no request to them. The text is
-#     <account id>|<name>|<expiry, unix seconds>[|<issued>[|...]].<signature>
+#     <account id>|<name>|<expiry, unix seconds>[|<issued>[|<platform>[|...]]].<signature>
 # with the signature HMAC-SHA256 of everything before the last '.', in lower-case hex, 319 bytes in all at most (the
 # game's buffer). The name is the one the lobby shows, whatever the JOIN says. JOINs are not encrypted, so whoever can
 # read a player's traffic can use their ticket until it expires: sign them for minutes, not days, with a secret used for

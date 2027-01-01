@@ -823,6 +823,20 @@ fn what_the_portal_sees() {
     let _ = d;
 }
 
+#[test]
+fn the_platform_of_a_ticket_is_seen() {
+    let mut net = Net::new();
+    let from =
+        |platform: &str| Some(ticket::sign(SECRET, &format!("id{platform}|P{platform}|{0}|{0}|{platform}", unix() + 600)));
+    for platform in ["0", "2", "3"] {
+        net.player_with(|g| g.ticket = from(platform));
+    }
+    net.player(); // (a ticket from before platforms)
+    let seen = net.lobby.seen();
+    assert_eq!(seen.names.len(), 4);
+    assert_eq!(seen.platforms, HashMap::from([("P2".into(), 2), ("P3".into(), 3)]));
+}
+
 impl Net {
     fn room_open(&mut self, host: &Game) -> Session {
         let session: Session = rand::random();

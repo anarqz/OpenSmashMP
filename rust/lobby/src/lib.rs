@@ -220,6 +220,8 @@ struct Client {
     ping: Option<u16>,
     account: String,
     name: String,
+    /// As its ticket says ([`ticket::Player::platform`]).
+    platform: u8,
     version: u8,
     build: Vec<u8>,
     sim: u32,
@@ -315,6 +317,8 @@ pub struct Seen {
     pub idle: Vec<Idle>,
     /// Every player's gamertag, by account.
     pub names: HashMap<String, String>,
+    /// What those whose game said so play on, by gamertag ([`ticket::Player::platform`]).
+    pub platforms: HashMap<String, u8>,
 }
 
 pub struct Lobby {
@@ -531,6 +535,9 @@ impl Lobby {
         let searching: HashSet<u32> = self.groups.values().flat_map(|g| g.searching.iter().copied()).collect();
         for (ip, c) in self.clients.iter().filter(|(_, c)| c.verified) {
             seen.names.insert(c.account.clone(), c.name.clone());
+            if c.platform != 0 {
+                seen.platforms.insert(c.name.clone(), c.platform);
+            }
             if !busy.contains(ip) {
                 seen.idle.push(Idle { account: c.account.clone(), name: c.name.clone(), searching: searching.contains(ip) });
             }
@@ -810,9 +817,10 @@ impl Lobby {
             mods: if version == V3 { mods_key(&mods) } else { Vec::new() },
             code,
         };
+        let platform = player.platform;
         let Some(ip) = self.place(at, nonce, player, part, now) else { return };
         let c = self.clients.get_mut(&ip).expect("a player");
-        (c.seen, c.build, c.sim, c.mods) = (now, build, sim, mods);
+        (c.seen, c.platform, c.build, c.sim, c.mods) = (now, platform, build, sim, mods);
         let flags = IS_LOBBY | if version == V3 { HAS_ROOMS | HAS_MATCH | HAS_RB } else { 0 };
         let welcome = Out::new(version, WELCOME).u64(nonce).u32(ip).u64(c.cookie).u8(flags).u8(0).done();
         self.to(ip, welcome);
@@ -878,6 +886,7 @@ impl Lobby {
             ping: None,
             account: player.account,
             name: player.name,
+            platform: 0,
             version,
             build: Vec::new(),
             sim: 0,

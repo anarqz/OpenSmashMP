@@ -2,7 +2,10 @@
 //! Lobby tickets: who a player is, signed with a secret only this server holds. It issues them itself, for an Infinity
 //! identity token (the server's `signin.rs`).
 //!
-//! `<account id>|<name>|<expiry, unix seconds>[|<issued>[|...]].<HMAC-SHA256 of all before the last '.', lower-case hex>`
+//! `<account id>|<name>|<expiry, unix seconds>[|<issued>[|<platform>[|...]]].<signature>`, the signature being the
+//! HMAC-SHA256 of all before the last '.', in lower-case hex.
+//!
+//! The platform is what the player's game says it runs on (1 a PC, 2 a Switch, 3 a PlayStation 5): to show, never for a rule.
 //!
 //! A JOIN is not encrypted, so whoever can read a player's traffic can use their ticket until it expires: they are signed
 //! for minutes, with a secret used for nothing else. The whole ticket is printable ASCII: for its HTTP requests the game
@@ -25,6 +28,8 @@ pub const OLD: &str = "your sign-in has expired: is Infinity Launcher still open
 pub struct Player {
     pub account: String,
     pub name: String,
+    /// 0: not known.
+    pub platform: u8,
 }
 
 fn mac(secret: &[u8], body: &[u8]) -> Hmac<Sha256> {
@@ -82,7 +87,9 @@ pub fn check(secret: &[u8], ticket: Option<&[u8]>, now: u64) -> Result<Player, &
     if expiry.parse::<u64>().map_err(|_| BAD)? <= now {
         return Err(OLD);
     }
-    Ok(Player { account: account.into(), name: name.into() })
+    // (the fourth part is when it was issued; a ticket without a platform, or with one unheard of, is still good)
+    let platform = parts.nth(1).and_then(|p| p.parse().ok()).filter(|p| (1..=3).contains(p)).unwrap_or(0);
+    Ok(Player { account: account.into(), name: name.into(), platform })
 }
 
 #[cfg(test)]
@@ -97,10 +104,20 @@ mod tests {
 
     #[test]
     fn good() {
-        let ann = Player { account: "0a-B_9".into(), name: "Mr. Ann".into() };
+        let ann = Player { account: "0a-B_9".into(), name: "Mr. Ann".into(), platform: 0 };
         for body in ["0a-B_9|Mr. Ann|101", "0a-B_9|Mr. Ann|101|50", "0a-B_9|Mr. Ann|101|50|later"] {
             assert_eq!(check(SECRET, Some(sign(SECRET, body).as_bytes()), 100), Ok(ann.clone()));
         }
+    }
+
+    #[test]
+    fn the_platform() {
+        let of = |body: &str| check(SECRET, Some(sign(SECRET, body).as_bytes()), 100).unwrap().platform;
+        for (said, heard) in [("1", 1), ("2", 2), ("3", 3), ("0", 0), ("4", 0), ("259", 0), ("x", 0), ("", 0)] {
+            assert_eq!(of(&format!("a|b|101|50|{said}")), heard, "{said}");
+        }
+        assert_eq!(of("a|b|101|50|3|later"), 3);
+        assert_eq!(of("a|b|101|50"), 0);
     }
 
     /// Signed by Python's hmac, as the reference's tests do.

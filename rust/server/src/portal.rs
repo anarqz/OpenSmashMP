@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the Infinity portal reads, on the sign-in listener (this machine only, behind the HTTPS front):
 //!
-//! - `GET /seat/v1/lobbies`: the rooms, arenas and matches being played, and who is in none, by gamertag;
+//! - `GET /seat/v1/lobbies`: the rooms, arenas and matches being played, and who is in none, by gamertag, with what
+//!   each plays on;
 //! - `GET /seat/v1/players/{gamertag}`: a player's card, their mastery points in all and with each fighter;
 //! - `GET /seat/v1/fights?after={id}`: fights under way and ended (see `fights.rs`).
 //!
@@ -110,15 +111,24 @@ pub fn lobbies_json(seen: opensmashmp_lobby::Seen, online: Vec<Shown>, at: u64) 
     let in_one: std::collections::HashSet<&String> = all.iter().flat_map(|s| &s.players).collect();
     let idle: Vec<&opensmashmp_lobby::Idle> = seen.idle.iter().filter(|i| !in_one.contains(&i.name)).collect();
     let searching = seen.idle.iter().filter(|i| i.searching).count();
+    // (what a player plays on, for its icon: left out when not known)
+    let with_platform = |mut player: Value, name: &String| {
+        if let Some(platform) = seen.platforms.get(name) {
+            player["platform"] = json!(platform);
+        }
+        player
+    };
     let lobbies: Vec<Value> = all
         .iter()
         .take(MAX_LOBBIES)
         .map(|s| {
-            let players: Vec<Value> = s.players.iter().take(MAX_PLAYERS).map(|n| json!({"name": n, "players": 1})).collect();
+            let players = s.players.iter().take(MAX_PLAYERS).map(|n| with_platform(json!({"name": n, "players": 1}), n));
+            let players: Vec<Value> = players.collect();
             json!({"kind": s.kind, "state": s.state, "capacity": s.capacity, "players": players})
         })
         .collect();
-    let idle: Vec<Value> = idle.iter().take(MAX_IDLE).map(|i| json!({"name": i.name, "searching": i.searching})).collect();
+    let idle = idle.iter().take(MAX_IDLE).map(|i| with_platform(json!({"name": i.name, "searching": i.searching}), &i.name));
+    let idle: Vec<Value> = idle.collect();
     json!({"at": at, "players": {"online": seen.names.len(), "inLobbies": in_lobbies, "searching": searching},
         "lobbies": lobbies, "idle": idle})
 }
@@ -217,5 +227,23 @@ mod tests {
         assert_eq!(v["lobbies"][1]["players"], json!([{"name": "Ann", "players": 1}]));
         assert_eq!(v["idle"], json!([{"name": "Bee", "searching": true}]));
         assert!(!v.to_string().contains("acc-"), "no account id");
+        assert!(!v.to_string().contains("platform"), "nobody's is known");
+    }
+
+    #[test]
+    fn what_each_plays_on() {
+        let mut seen = Seen::default();
+        for (account, name) in [("acc-a", "Ann"), ("acc-b", "Bee"), ("acc-c", "Cy"), ("acc-d", "Dee")] {
+            seen.names.insert(account.into(), name.into());
+        }
+        seen.platforms = [("Ann".into(), 2), ("Cy".into(), 3)].into();
+        seen.lobbies.push(Shown { kind: "room", state: "waiting", capacity: 4, players: vec!["Ann".into(), "Bee".into()] });
+        seen.idle = vec![
+            Idle { account: "acc-c".into(), name: "Cy".into(), searching: false },
+            Idle { account: "acc-d".into(), name: "Dee".into(), searching: false },
+        ];
+        let v = lobbies_json(seen, Vec::new(), 5);
+        assert_eq!(v["lobbies"][0]["players"], json!([{"name": "Ann", "players": 1, "platform": 2}, {"name": "Bee", "players": 1}]));
+        assert_eq!(v["idle"], json!([{"name": "Cy", "searching": false, "platform": 3}, {"name": "Dee", "searching": false}]));
     }
 }
