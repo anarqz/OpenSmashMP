@@ -13,7 +13,7 @@ opensmashmp-lobby.workspace = true
 opensmashmp-rules.workspace = true
 tracing.workspace = true
 # NobodyPlaysLonelyNow's NEX server (AGPL-3.0-or-later with additional terms): the game's own Online mode
-nex = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "1e9cb33a29a8f2a52c23806bb1731ca8cfb8ba3c" }
+nex = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "215125026171a67cfcc1b25395fc688a015a9063" }
 rusqlite = "0.32"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "sync", "io-util"] }
@@ -29,5 +29,5 @@ getrandom = "0.2"
 [dev-dependencies]
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio"] }
 # Passes for the tests
-identity-token = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "1e9cb33a29a8f2a52c23806bb1731ca8cfb8ba3c" }
+identity-token = { git = "https://github.com/InfinityMP/NobodyPlaysLonelyNow", rev = "215125026171a67cfcc1b25395fc688a015a9063" }
 ed25519-dalek = "2"

@@ -138,7 +138,8 @@ fn settings(args: impl IntoIterator<Item = String>) -> Result<Settings, String> 
         bind: [0, 0, 0, 0].into(),
         port: 39421,
         db: "opensmashmp.db".into(),
-        lobby: Options::new(Vec::new()),
+        // (NobodyPlaysLonelyNow's pairing asks each player's max ping: online.rs, Lobbied::meets)
+        lobby: Options { max_ping: true, ..Options::new(Vec::new()) },
         signin: None,
         audience: None,
         also_audience: Vec::new(),

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use nex::{Accounts, Admitted, Config, Framing, Handed, Hosted};
 use opensmashmp_lobby::wire::{u16_at, u32_at, GATEWAY};
-use opensmashmp_lobby::{Bucket, Event, Lobby, Seat, Shown};
+use opensmashmp_lobby::{Bucket, Event, Limits, Lobby, Seat, Shown};
 use opensmashmp_rules::Results;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -73,6 +73,10 @@ impl Players {
         locked(&self.0).values().find(|h| h.pid == pid).map(|h| h.account.clone())
     }
 
+    fn ip_of(&self, pid: u64) -> Option<u32> {
+        locked(&self.0).iter().find(|(_, h)| h.pid == pid).map(|(ip, _)| *ip)
+    }
+
     fn pid_at(&self, ip: u32) -> Option<u64> {
         locked(&self.0).get(&ip).map(|h| h.pid)
     }
@@ -99,7 +103,8 @@ impl Players {
     }
 }
 
-struct Lobbied(Arc<Players>);
+/// The NEX server's accounts: the lobby's players, and their max ping for Quickplay ([`Limits`]).
+struct Lobbied(Arc<Players>, Arc<Limits>);
 
 impl Accounts for Lobbied {
     fn sign_in(&self, _: IpAddr, _: &str, _: &str) -> Option<u64> {
@@ -112,6 +117,12 @@ impl Accounts for Lobbied {
 
     fn admit(&self, _: IpAddr, who: &Admitted) -> Option<u64> {
         locked(&self.0 .0).values().find(|h| h.account == who.account).map(|h| h.pid)
+    }
+
+    /// Asked with the NEX server's rooms held: the players' lock, then the limits' own, one after the other.
+    fn meets(&self, a: u64, b: u64) -> bool {
+        let (Some(a), Some(b)) = (self.0.ip_of(a), self.0.ip_of(b)) else { return true };
+        self.1.may_meet(a, b, Instant::now())
     }
 }
 
@@ -140,7 +151,8 @@ impl Online {
             code_alphabet: ARENA_IDS.into(),
         };
         let services = Services::new(players.clone(), results.clone());
-        let nex = Hosted::new(&config, Lobbied(players.clone()), Some(Box::new(services))).await?;
+        let limits = locked(&lobby).limits();
+        let nex = Hosted::new(&config, Lobbied(players.clone(), limits), Some(Box::new(services))).await?;
         let (service, who) = (nex.service(), players.clone());
         let opponents = Opponents::default();
         let met = opponents.clone();
@@ -385,5 +397,22 @@ impl AsyncWrite for Stream {
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.tcp).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rule itself is the lobby's (maxping.rs); here, that NEX's pids are asked as the lobby's addresses.
+    #[test]
+    fn meets_asks_the_limits_of_the_lobby_players() {
+        let players = Arc::<Players>::default();
+        let (a, b) = (players.enter(0x0A0D_0002, 7, "ann"), players.enter(0x0A0D_0003, 8, "bo"));
+        assert!(a.is_some() && b.is_some());
+        let accounts = Lobbied(players, Arc::new(Limits::new(true)));
+        assert!(accounts.meets(7, 8), "nothing said of a limit");
+        assert!(accounts.meets(7, 99), "a pid the lobby does not know");
+        assert_eq!((accounts.0.ip_of(7), accounts.0.ip_of(99)), (Some(0x0A0D_0002), None));
     }
 }

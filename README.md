@@ -83,9 +83,9 @@ What the Python server has and this one does not:
 - The ban list. Bans are to come from the accounts service.
 
 OpenSmash 0.6.6's "max ping" for Quickplay: the lobby keeps each game's limit and search from its PINGs and answers
-them (`rust/lobby/src/maxping.rs`), and `Limits::may_meet` (from `Lobby::limits`, under a lock of its own) says whether two players are within each other's limits. Until
-NobodyPlaysLonelyNow's matchmaking asks it before pairing two players, `Options::max_ping` stays off: the PONG then says
-no limit is in force, the game shows none and the search is open to everyone.
+them (`rust/lobby/src/maxping.rs`). NobodyPlaysLonelyNow's matchmaking asks `Accounts::meets` before it puts a searcher
+in a room, and this server answers from `Limits::may_meet` (under a lock of its own): each player within the other's
+limit, for five minutes of a search. Rooms, arenas and browsing are never limited.
 
 ### The game's own Online mode
 
