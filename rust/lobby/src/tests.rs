@@ -492,8 +492,27 @@ fn version_2_meets_whatever_the_mods() {
     let mut net = Net::new();
     let host = net.player_with(|g| g.version = V2);
     net.room(&host, &[]);
-    let p = net.player_with(|g| (g.version, g.mods, g.sim) = (V2, mods(&[("Alpha", 1)]), SIM + 1));
+    let p = net.player_with(|g| (g.version, g.mods) = (V2, mods(&[("Alpha", 1)])));
     assert_eq!(net.list(&p, b""), [host.ip]);
+}
+
+#[test]
+fn version_2_never_meets_another_simulation_version() {
+    let mut net = Net::new();
+    let host = net.player_with(|g| g.version = V2);
+    let session = net.room(&host, &[]);
+    net.ask(&host, 1, 1); // (MATCH is version 3's: nothing comes of it)
+    let other = net.player_with(|g| (g.version, g.sim) = (V2, SIM + 1));
+    assert!(net.list(&other, b"").is_empty());
+    net.ldn(&other, host.ip, LM_JOIN, &session);
+    net.data(&other, host.ip, b"hello");
+    assert!(net.datas(&host).is_empty());
+    // The Online mode's matches and arenas are kept by the same key.
+    let from = IpAddr::from([127, 0, 0, 1]);
+    let same = net.player_with(|g| g.version = V2);
+    let key = |g: &Game| net.lobby.seat(g.ip, from).unwrap().partition;
+    assert_eq!(key(&host), key(&same));
+    assert_ne!(key(&host), key(&other));
 }
 
 // ---- rooms ---------------------------------------------------------------------------------------

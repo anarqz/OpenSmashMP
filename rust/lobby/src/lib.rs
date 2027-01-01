@@ -139,7 +139,8 @@ impl Bucket {
     }
 }
 
-/// Which players meet: those whose game says all of this alike. Version 2 says no simulation version or mods that count.
+/// Which players meet: those whose game says all of this alike. Games of different simulation versions compute
+/// different fights and would drift apart, whatever protocol they speak. Version 2's mods do not count.
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct Part {
     version: u8,
@@ -813,7 +814,7 @@ impl Lobby {
         let part = Part {
             version,
             build: build.clone(),
-            sim: if version == V3 { sim } else { 0 },
+            sim,
             mods: if version == V3 { mods_key(&mods) } else { Vec::new() },
             code,
         };
